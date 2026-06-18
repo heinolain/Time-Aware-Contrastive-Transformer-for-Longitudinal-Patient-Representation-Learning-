@@ -30,7 +30,8 @@ Columns event_category, event_name, event_time, event_value, and ignore_valaug a
 
 # Usage
 
-1. Run "
+1. Run "Prepare_data.ipynp"
+2. Run "Run_models.ipynb"
 
 # Citation
 If you use this code, please cite:

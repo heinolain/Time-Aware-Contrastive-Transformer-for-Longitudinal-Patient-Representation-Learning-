@@ -1,1 +1,687 @@
 
+from numpy.random import RandomState, SeedSequence, MT19937
+
+from collections import defaultdict
+import itertools
+from math import sqrt
+import random
+import pandas as pd
+import numpy as np
+from dateutil.relativedelta import relativedelta
+from datetime import datetime, timedelta
+import torch
+from torch import nn, Tensor
+import torch.optim as optim
+import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler, Subset
+from torch.amp import autocast, GradScaler
+import ast
+import pickle
+import json
+import time
+import re
+from collections import defaultdict, Counter
+from sklearn.preprocessing import MinMaxScaler, normalize
+from sklearn.cluster import KMeans, DBSCAN, AgglomerativeClustering, SpectralClustering, HDBSCAN
+from sklearn.mixture import GaussianMixture
+from sklearn.manifold import TSNE
+from sklearn.metrics import pairwise_distances, confusion_matrix, accuracy_score, precision_score, recall_score, f1_score
+from sklearn.metrics.pairwise import cosine_similarity
+
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+def set_seed(seed):
+    print(f"Using random seed {seed}")
+    random.seed(seed)                     # Python random module
+    np.random.seed(seed)
+    rs = RandomState(MT19937(SeedSequence(seed))) # NumPy
+    torch.manual_seed(seed)               # PyTorch CPU
+    torch.cuda.manual_seed(seed)          # PyTorch GPU
+    torch.cuda.manual_seed_all(seed)      # All GPUs (if using multi-GPU)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+import warnings
+warnings.filterwarnings("ignore")
+
+
+def prep_for_TACTs(pretrain):
+    with open('Data/train_data_augmented.pkl', 'rb') as f:
+        dict_train = pickle.load(f)
+    with open('Data/val_data_augmented.pkl', 'rb') as f:
+        dict_val = pickle.load(f)
+    with open('Vocabularities/event_category_vocab.json', 'r') as f:
+        event_category_vocab = json.load(f)
+    with open('Vocabularities/event_name_vocab.json', 'r') as f:
+        event_name_vocab = json.load(f)
+    with open('Vocabularities/cancer_to_index.json', 'r') as f:
+        cancer_to_index = json.load(f)
+    with open('Vocabularities/cancer_stratification_to_index.json', 'r') as f:
+        cancer_stratification_to_index = json.load(f)
+
+
+    dataset_train = PatientData_TACT(dict_train,pretrain)
+    dataset_val = PatientData_TACT(dict_val,pretrain)
+
+    return dataset_train, dataset_val, len(cancer_to_index), len(event_name_vocab),len(cancer_stratification_to_index), len(event_category_vocab)
+
+
+
+class PatientData_TACT(Dataset):
+    def __init__(self, patient_dict,pretrain=True):
+        self.data = []
+
+        for id, data in patient_dict.items():
+            cancer = torch.tensor(data['cancer_diagnosis'], dtype=torch.float32)
+            age = torch.tensor(data['age_at_diagnosis'], dtype=torch.float32)
+            gender = torch.tensor(data['gender'], dtype=torch.float32)
+            cancer_stratification = torch.tensor(data['cancer_stratification'], dtype=torch.float32)
+
+            obs_time = torch.tensor(data['obs_time'], dtype=torch.float32)
+            obs_categories = torch.tensor(data['obs_categories'], dtype=torch.float32)
+            obs_values = torch.tensor(data['obs_values'], dtype=torch.float32)
+            obs_mask = torch.tensor(data['obs_mask'], dtype=torch.bool)
+            obs_icd10 = torch.tensor(data['obs_icd10'], dtype=torch.bool)
+            obs_medication = torch.tensor(data['obs_medication'], dtype=torch.bool)
+
+            aug_time = torch.tensor(data['aug_time'], dtype=torch.float32)
+            aug_categories = torch.tensor(data['aug_categories'], dtype=torch.float32)
+            aug_values = torch.tensor(data['aug_values'], dtype=torch.float32)
+            aug_icd10 = torch.tensor(data['aug_icd10'], dtype=torch.bool)
+            aug_medication = torch.tensor(data['aug_medications'], dtype=torch.bool)
+            aug_mask = torch.tensor(data['aug_mask'], dtype=torch.bool)
+
+            if pretrain==False:
+                aug_names = torch.tensor(data['nonlayered_aug_names'], dtype=torch.float32)
+                obs_names = torch.tensor(data['nonlayered_obs_names'], dtype=torch.float32)
+            
+            else:
+                aug_names = torch.tensor(data['aug_names'], dtype=torch.float32)
+                obs_names = torch.tensor(data['obs_names'], dtype=torch.float32)
+            
+
+
+            self.data.append({
+                "id": id,
+                "cancer": cancer,
+                "age": age, 
+                "gender": gender, 
+                "cancer_stratification": cancer_stratification, 
+                "obs_time": obs_time, 
+                "obs_categories": obs_categories, 
+                "obs_names": obs_names, 
+                "obs_values": obs_values,
+                "obs_icd10": obs_icd10,
+                "obs_medication": obs_medication,
+                "obs_mask": obs_mask,
+                "aug_time": aug_time,
+                "aug_categories": aug_categories,
+                "aug_names": aug_names,
+                "aug_values": aug_values,
+                "aug_icd10": aug_icd10,
+                "aug_medications": aug_medication,
+                "aug_mask": aug_mask,
+                })
+
+        return
+
+    def __len__(self):
+        return len(self.data)
+    
+    def __getitem__(self, idx):
+        return self.data[idx]
+
+        # CVE for values
+
+class ContinuousValueEmbedding(nn.Module):
+
+    def __init__(self, 
+                 embed_dim: int = 32):
+        super().__init__()
+        hidden_dim = int(sqrt(embed_dim))
+        self.emb = nn.Sequential(nn.Linear(1, hidden_dim,bias=False), nn.Tanh(), 
+                                 nn.Linear(hidden_dim, embed_dim, bias=False))
+
+    def forward(self,
+                x: Tensor): # (batch_size x seq_len)
+        return self.emb(x.unsqueeze(-1)) # (batch_size x seq_len x embed_dim)
+
+
+
+        # TRE based on paper
+class TimeRelationEstimation(nn.Module):
+    """ Time Relation Estimation (TRE) using self-attention on timestamp embeddings """
+    def __init__(self, time_emb_dim, phi=1.0):
+        super().__init__()
+        self.W_q = nn.Linear(time_emb_dim, time_emb_dim, bias=False)  # W_T^Q
+        self.W_k = nn.Linear(time_emb_dim, time_emb_dim, bias=False)  # W_T^K
+        self.phi = phi  # Scaling factor
+
+    def forward(self, obs_times):
+        """
+        obs_times: (batch_size, seq_len, time_emb_dim)
+        """
+        # Project timestamps into Query (Q) and Key (K) spaces
+        Q_T = self.W_q(obs_times)  # (batch_size, seq_len, time_emb_dim)
+        K_T = self.W_k(obs_times)  # (batch_size, seq_len, time_emb_dim)
+
+        # Compute scaled attention scores (R)
+        d_T_r = obs_times.shape[-1]  # Projection dimension
+        R = torch.matmul(Q_T, K_T.transpose(-2, -1)) / (self.phi * torch.sqrt(torch.tensor(d_T_r, dtype=torch.float)))
+        # Apply mask here to ensure sequences don't interact ???
+
+        # Mask where i = 0-3 or j = 0-3
+        seq_len = obs_times.shape[1]
+        mask = torch.ones((seq_len, seq_len)).to(device) # (seq_len, seq_len)
+        mask[:4, :] = 0 #put all demo rows / columns to be 0
+        mask[:, :4] = 0 #put all demo rows / columns to be 0
+        mask = mask.unsqueeze(0) # (1, seq_len, seq_len)
+        mask = mask.expand(obs_times.shape[0], -1, -1) # (batch_size, seq_len, seq_len)
+        #print("tre shape rstar",R.shape)
+       # print("Tre rstar",R[1])
+        R = R * mask # 
+        #print("")
+        #print("final R:",R[1])
+
+        return R  # (batch_size, seq_len, seq_len)
+
+class GEGLU(nn.Module):
+    """
+    A variant of the gated linear unit activation function 
+    from https://arxiv.org/abs/2002.05202.
+    """
+    def __init__(self, dim: int):
+        super().__init__()
+        self.proj = nn.Linear(dim, dim * 2,bias=False)
+
+    def gelu(self, gate): # not support mps        
+        return F.gelu(gate.to(dtype=torch.float32)).to(dtype=gate.dtype)
+
+    def forward(self, h):
+        h, gate = self.proj(h).chunk(2, dim=-1)
+        return h * self.gelu(gate)
+
+
+
+class MultiHeadTimeAwareAttention(nn.Module):
+    
+    def __init__(self, embedding_dim, num_heads, dropout=0.1):
+        super().__init__()
+        assert embedding_dim % num_heads == 0, "Embedding dim must be divisible by num heads"
+
+        self.num_heads = num_heads
+        self.head_dim = embedding_dim // num_heads # d_k in the paper's notation
+
+        # Projection matrices (remain the same)
+        self.W_q = nn.Linear(embedding_dim, embedding_dim, bias=False)
+        self.W_k = nn.Linear(embedding_dim, embedding_dim, bias=False)
+        self.W_v = nn.Linear(embedding_dim, embedding_dim, bias=False)
+
+        # Final output projection (remains the same)
+        self.W_o = nn.Linear(embedding_dim, embedding_dim, bias=False)
+
+        # Layer normalization and feedforward (remain the same)
+        self.norm1 = nn.LayerNorm(embedding_dim)
+        self.norm2 = nn.LayerNorm(embedding_dim)
+
+        self.ffn = GEGLU(embedding_dim)
+
+
+        self.dropout_layer = nn.Dropout(dropout) # For residual connections
+        self.attn_dropout = dropout # Dropout probability for attention matrix passed to SDPA
+
+        self._initialize_weights()
+
+    def _initialize_weights(self):
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.LayerNorm):
+                nn.init.ones_(module.weight)
+                nn.init.zeros_(module.bias)
+
+
+    def forward(self, Z_prev, R_star, padding_mask=None):
+        """
+        Z_prev: (batch_size, seq_len, embedding_dim) -> Previous layer output
+        R_star: (batch_size, seq_len, seq_len) -> Time relation matrix (from TRE)
+        mask: (batch_size, seq_len) -> Attention mask
+        """
+        batch_size, seq_len, embedding_dim = Z_prev.shape
+        residual = Z_prev
+
+        Q = self.W_q(Z_prev)
+        K = self.W_k(Z_prev)
+        V = self.W_v(Z_prev)
+
+        Q = Q.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        K = K.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        V = V.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        #print(R_star)
+
+        final_attn_mask = R_star.unsqueeze(1) # Add head dim for broadcasting: (batch, 1, seq, seq)
+        #print("final attention mask wiht r;",final_attn_mask[0][0][0][5],final_attn_mask[0][0][0][6],final_attn_mask[0][0][0][7])
+
+
+        if padding_mask is not None:
+           # print("padding mask;",padding_mask)
+           # print("")
+            # padding_mask shape: (batch, seq)
+            # We want to prevent attention to padded keys.
+            # Create mask where False means padding: (batch, 1, 1, seq)
+            # The mask needs to align with Key's sequence dim (last dim of scores)
+            padding_attn_mask = (padding_mask == 0).unsqueeze(1).unsqueeze(2)
+            #print("padding mask",padding_attn_mask)
+            #print("")
+            # Shape: (batch, 1, 1, seq_len) -> broadcastable to (batch, heads, seq_len, seq_len)
+
+            # Where padding_attn_mask is True (means padding exists), set final_attn_mask to -inf
+            # This ensures padded positions get -inf even after adding R*
+            final_attn_mask = final_attn_mask.masked_fill(padding_attn_mask, float('-inf'))
+          #  print("final attention mask wiht r;",final_attn_mask[0][0][0][5],final_attn_mask[0][0][0][6],final_attn_mask[0][0][0][7])
+           # print("")
+
+            # Ensure mask dtype matches Q, K, V
+            final_attn_mask = final_attn_mask.to(dtype=Q.dtype) # Ensure correct dtype
+
+
+
+        # 4. Apply scaled dot product attention
+        # The function handles softmax internally
+        attn_output = torch.nn.functional.scaled_dot_product_attention(
+            Q, K, V,
+            attn_mask=final_attn_mask, # Pass the combined R* + padding mask here
+            dropout_p=self.attn_dropout if self.training else 0.0,
+            is_causal=False # model is non-causal
+        )
+        # Output shape: (batch, heads, seq, head_dim)
+
+        # 5. Reshape and project output
+        # (batch, heads, seq, head_dim) -> (batch, seq, heads, head_dim) -> (batch, seq, embed_dim)
+        attn_output = attn_output.transpose(1, 2).contiguous().view(batch_size, seq_len, embedding_dim)
+        attn_output = self.W_o(attn_output) # Final linear projection
+
+        # 6. Add residual connection and LayerNorm
+        Z_n = self.norm1(residual + self.dropout_layer(attn_output))
+
+        # 7. Feedforward Layer
+        ffn_output = self.ffn(Z_n)
+        Z_n = self.norm2(Z_n + self.dropout_layer(ffn_output))
+
+        return Z_n
+
+
+
+class TimeEmbedding(nn.Module):
+    """ Pyramid-style Timestamp Embedding """
+    def __init__(self, embedding_dim, phi):
+        super().__init__()
+        self.phi = int(phi)
+        self.year_embed = nn.Embedding(10, embedding_dim) # 5 years for normal - 7 years for added random noise
+        self.month_embed = nn.Embedding(14, embedding_dim) # 12 months
+        self.day_emb = nn.Embedding(33, embedding_dim)  # Supports up to 31 days
+        self.hour_emb = nn.Embedding(26, embedding_dim)  # 24 hours
+        self.embed_layers = [self.year_embed, self.month_embed, self.day_emb, self.hour_emb]
+        # self.minute_emb = nn.Embedding(61, embedding_dim)  # 60 minutes
+
+       
+
+    def forward(self, time_deltas):
+        """
+        time_deltas: (batch_size, seq_len, 4) -> (years, months, days, hours)
+        """
+        
+        time = [time_deltas[..., 0], time_deltas[..., 1], time_deltas[..., 2], time_deltas[..., 3]]
+        time_embedding = sum([self.embed_layers[i](time[i].int()) for i in range(self.phi)])
+
+        return time_embedding  # (batch_size, seq_len, embedding_dim)
+
+        
+
+
+
+
+
+class TACT_without_pretrain_model(nn.Module):
+    def __init__(self, cancer_size, cancer_stratification_size, category_size, name_size, embedding_dim=128, prj_dim=128, num_heads=4, num_layers=2, dropout=0.1,phi=4):
+        super().__init__()
+
+        self.age_embedding = ContinuousValueEmbedding(embedding_dim)
+        self.gender_embedding = nn.Embedding(3, embedding_dim)
+        self.cancer_embedding = nn.Embedding(cancer_size+1, embedding_dim)
+        self.cancer_stratification_embedding = nn.Embedding(cancer_stratification_size+1, embedding_dim)
+
+
+        self.category_embedding = nn.Embedding(category_size, embedding_dim)  
+        self.name_embedding = nn.Embedding(name_size, embedding_dim)
+      
+        self.value_embedding = ContinuousValueEmbedding(embedding_dim)
+        self.time_embedding = TimeEmbedding(embedding_dim, phi)
+        self.time_relation = TimeRelationEstimation(embedding_dim, phi=1)
+        self.mtaa_blocks = nn.ModuleList([MultiHeadTimeAwareAttention(embedding_dim, num_heads, dropout) for _ in range(num_layers)])
+        self.ffn = nn.Sequential( #from simclr
+            nn.Linear(embedding_dim, embedding_dim,bias=False),
+            GEGLU(embedding_dim),
+            nn.Linear(embedding_dim, prj_dim,bias=False)
+        )
+
+
+    def forward(self, age, gender, cancer, cancer_stratification, obs_times, obs_categories, obs_names, obs_values, obs_mask_, representation=False):       
+
+        age_embedded = self.age_embedding(age)
+
+        gender_embedded = self.gender_embedding(gender.int())
+        cancer_embedded = self.cancer_embedding(cancer.int())
+        cancer_stratification_embedded = self.cancer_stratification_embedding(cancer_stratification.int())
+        time_embedded = self.time_embedding(obs_times.int())
+        category_embedded = self.category_embedding(obs_categories.int())
+        name_embedded = self.name_embedding(obs_names.int()) 
+        value_embedded = self.value_embedding(obs_values)
+
+
+        obs_mask_add = torch.ones(len(age),4,dtype=torch.bool).to(device) #batch_size,4
+        obs_mask=torch.cat([obs_mask_add,obs_mask_],dim=1)
+
+        times_zero = torch.ones(len(age),4,4).to(device)
+        obs_times_R=torch.cat([times_zero,obs_times],dim=1)
+        R_time_embedded = self.time_embedding(obs_times_R.int())
+        R_star = self.time_relation(R_time_embedded)
+
+        event_emb =  category_embedded + name_embedded + value_embedded# (seq_len, embed_dim)
+        demo = torch.stack([age_embedded,gender_embedded,cancer_embedded,cancer_stratification_embedded],dim=1)
+        combined = torch.cat([demo,event_emb],dim=1)
+
+
+        for block in self.mtaa_blocks:
+            combined = block(combined, R_star, obs_mask) #check shape
+
+
+        # masked average pooling
+        masked = combined * obs_mask.unsqueeze(-1)  # (batch_size, seq_len) -> broadcast mask to (batch_size, seq_len, embed_dim)
+        mask_sum = masked.sum(dim=1)
+        lengths = obs_mask.sum(dim=1).clamp(min=1)
+        rep = mask_sum / lengths.unsqueeze(-1) # (batch_size, embed_dim)
+    
+        projection = self.ffn(rep)
+
+        if representation: return rep
+
+        return projection #(batch_size, prj_dim)
+
+
+class TACT_model(nn.Module):
+    def __init__(self, icd10_embed, medication_embed, cancer_size, cancer_stratification_size, category_size, name_size, embedding_dim=128, prj_dim=128, num_heads=4, num_layers=2, dropout=0.1,phi=4):
+        super().__init__()
+
+        self.age_embedding = ContinuousValueEmbedding(embedding_dim)
+        self.gender_embedding = nn.Embedding(3, embedding_dim)
+        self.cancer_embedding = nn.Embedding(cancer_size+1, embedding_dim)
+        self.cancer_stratification_embedding = nn.Embedding(cancer_stratification_size+1, embedding_dim)
+
+        self.icd10_weights = [0.5, 0.3, 0.2]
+        self.medication_weights = [0.3, 0.2, 0.2, 0.15, 0.15]
+        self.category_embedding = nn.Embedding(category_size, embedding_dim)  
+        self.name_embedding = nn.Embedding(name_size, embedding_dim)
+        self.icd10_embed = icd10_embed
+        self.medication_embed = medication_embed
+        self.value_embedding = ContinuousValueEmbedding(embedding_dim)
+        self.time_embedding = TimeEmbedding(embedding_dim, phi)
+        self.time_relation = TimeRelationEstimation(embedding_dim, phi=1)
+        self.mtaa_blocks = nn.ModuleList([MultiHeadTimeAwareAttention(embedding_dim, num_heads, dropout) for _ in range(num_layers)])
+        self.ffn = nn.Sequential( #from simclr
+            nn.Linear(embedding_dim, embedding_dim,bias=False),
+            GEGLU(embedding_dim),
+            nn.Linear(embedding_dim, prj_dim,bias=False)
+        )
+
+
+    def forward(self, age, gender, cancer, cancer_stratification, obs_times, obs_categories, obs_names, obs_values, obs_mask_, icd10_mask, medication_mask, representation=False):
+
+       
+        age_embedded = self.age_embedding(age)
+
+        gender_embedded = self.gender_embedding(gender.int())
+        cancer_embedded = self.cancer_embedding(cancer.int())
+        cancer_stratification_embedded = self.cancer_stratification_embedding(cancer_stratification.int()) 
+        time_embedded = self.time_embedding(obs_times.int())
+        category_embedded = self.category_embedding(obs_categories.int())
+
+        name_embedded = self.name_embedding(obs_names.int()[..., 0]) # take only the first element out of the 5-tuple, (seq_len, 5) -> (seq_len) -> (seq_len, embed_dim)
+        icd10 = obs_names[icd10_mask].int()
+        medication = obs_names[medication_mask].int()
+
+        icd10_embedded = sum([self.icd10_embed[i](icd10[..., i])*self.icd10_weights[i] for i in range(3)]) # embed levels of ICD-10 codes, (seq_len, embed_dim)
+        medication_embedded = sum([self.medication_embed[i](medication[..., i])*self.medication_weights[i] for i in range(5)]) # similar for medication, but with 5 layers
+
+        # merge all into one
+        name_embedded[icd10_mask] = icd10_embedded
+        name_embedded[medication_mask] = medication_embedded
+
+        value_embedded = self.value_embedding(obs_values)
+
+
+        obs_mask_add = torch.ones(len(age),4,dtype=torch.bool).to(device) #batch_size,4
+        obs_mask=torch.cat([obs_mask_add,obs_mask_],dim=1)
+
+        times_zero = torch.ones(len(age),4,4).to(device)
+        obs_times_R=torch.cat([times_zero,obs_times],dim=1)
+        R_time_embedded = self.time_embedding(obs_times_R.int())
+        R_star = self.time_relation(R_time_embedded)
+
+        event_emb =  category_embedded + name_embedded + value_embedded# (seq_len, embed_dim)
+        demo = torch.stack([age_embedded,gender_embedded,cancer_embedded,cancer_stratification_embedded],dim=1)
+        combined = torch.cat([demo,event_emb],dim=1)
+
+
+        for block in self.mtaa_blocks:
+            combined = block(combined, R_star, obs_mask) #check shape
+
+
+        # masked average pooling
+        masked = combined * obs_mask.unsqueeze(-1)  # (batch_size, seq_len) -> broadcast mask to (batch_size, seq_len, embed_dim)
+        mask_sum = masked.sum(dim=1)
+        lengths = obs_mask.sum(dim=1).clamp(min=1)
+        rep = mask_sum / lengths.unsqueeze(-1) # (batch_size, embed_dim)
+    
+        projection = self.ffn(rep)
+
+
+        if representation: return rep
+
+        return projection #(batch_size, prj_dim)
+
+
+
+
+
+class InfoNCE(torch.nn.Module):
+    def __init__(self, temperature=0.5):
+        super(InfoNCE, self).__init__()
+        self.temperature = temperature
+
+    def forward(self, features):
+        features = F.normalize(features, dim=1) # (2*batch_size, embed_dim)
+        similarity_matrix = torch.matmul(features, features.T) / self.temperature # (2*batch_size, 2*batch_size)
+        batch_size = features.shape[0] // 2
+        
+        deads = torch.arange(batch_size, device=features.device) # (batch_size)
+        deads = torch.cat([deads + batch_size, deads], dim=0)
+      #  print(deads)
+
+        mask = torch.eye(2 * batch_size, dtype=torch.bool, device=features.device)
+        similarity_matrix = similarity_matrix.masked_fill(mask, -float('inf'))
+        
+    
+        loss = F.cross_entropy(similarity_matrix, deads)
+
+        return loss
+
+
+def prep_for_ClinicalTAAT():
+    with open('Data/train_data_masked.pkl', 'rb') as f:
+        dict_train = pickle.load(f)
+    with open('Data/val_data_masked.pkl', 'rb') as f:
+        dict_val = pickle.load(f)
+    with open('Vocabularities/event_category_vocab.json', 'r') as f:
+        event_category_vocab = json.load(f)
+    with open('Vocabularities/event_name_vocab.json', 'r') as f:
+        event_name_vocab = json.load(f)
+    with open('Vocabularities/cancer_to_index.json', 'r') as f:
+        cancer_to_index = json.load(f)
+    with open('Vocabularities/cancer_stratification_to_index.json', 'r') as f:
+        cancer_stratification_to_index = json.load(f)
+
+
+
+    dataset_train = PatientData_ClinicalTAAT(dict_train)
+    dataset_val = PatientData_ClinicalTAAT(dict_val)
+
+
+    return dataset_train, dataset_val, len(cancer_to_index), len(event_name_vocab),len(cancer_stratification_to_index), len(event_category_vocab)
+
+class PatientData_ClinicalTAAT(Dataset):
+    def __init__(self, patient_dict):
+        self.data = []
+
+        for id, data in patient_dict.items():
+            cancer = torch.tensor(data['cancer_diagnosis'], dtype=torch.float32)
+            age = torch.tensor(data['age_at_diagnosis'], dtype=torch.float32)
+            gender = torch.tensor(data['gender'], dtype=torch.float32)
+            cancer_stratification = torch.tensor(data['cancer_stratification'], dtype=torch.float32)
+
+            obs_time = torch.tensor(data['obs_time'], dtype=torch.float32)
+            obs_categories = torch.tensor(data['obs_categories'], dtype=torch.float32)
+            obs_names = torch.tensor(data['changed_events'], dtype=torch.float32)
+            obs_values = torch.tensor(data['obs_values'], dtype=torch.float32)
+            obs_mask = torch.tensor(data['obs_mask'], dtype=torch.bool)
+            target_events = torch.tensor(data['target_events'], dtype=torch.float32)
+            original_events = torch.tensor(data['nonlayered_obs_names'], dtype=torch.float32)
+
+
+            self.data.append({
+                "id": id,
+                "cancer": cancer,
+                "age": age, 
+                "gender": gender, 
+                "cancer_stratification": cancer_stratification, 
+                "obs_time": obs_time, 
+                "obs_categories": obs_categories, 
+                "obs_names": obs_names,
+                "obs_values": obs_values,
+                "obs_mask": obs_mask,
+                "target_events": target_events,
+                "event_names":original_events
+                })
+
+    def __len__(self):
+        return len(self.data)
+    
+    def __getitem__(self, idx):
+        return self.data[idx]
+
+
+
+ 
+class ClinicalTAAT_model(nn.Module):
+    def __init__(self, cancer_size, cancer_stratification_size, category_size, name_size, embedding_dim=128, num_heads=4, num_layers=2, dropout=0.1, phi=1):
+        super().__init__()
+
+        self.age_embedding = ContinuousValueEmbedding(embedding_dim)
+        self.gender_embedding = nn.Embedding(3, embedding_dim)
+        self.cancer_embedding = nn.Embedding(cancer_size+1, embedding_dim)
+        self.cancer_stratification_embedding = nn.Embedding(cancer_stratification_size+1, embedding_dim)
+
+        self.category_embedding = nn.Embedding(category_size, embedding_dim) 
+        self.name_embedding = nn.Embedding(name_size, embedding_dim) 
+        self.value_embedding = ContinuousValueEmbedding(embedding_dim)
+        self.time_embedding = TimeEmbedding(embedding_dim, phi)
+        self.time_relation = TimeRelationEstimation(embedding_dim, phi)
+        self.mtaa_blocks = nn.ModuleList([MultiHeadTimeAwareAttention(embedding_dim, num_heads, dropout) for _ in range(num_layers)])
+      
+        self.event_classifier = nn.Linear(embedding_dim, name_size,bias=False)
+
+
+    def forward(self, age, gender, cancer, cancer_stratification, obs_times, obs_categories, obs_names, obs_values, obs_mask_, representation=False,seq_representation=False):
+        
+        age_embedded = self.age_embedding(age)
+        gender_embedded = self.gender_embedding(gender.int())
+        cancer_embedded = self.cancer_embedding(cancer.int())
+        cancer_stratification_embedded = self.cancer_stratification_embedding(cancer_stratification.int())
+
+        time_embedded = self.time_embedding(obs_times.int())
+        category_embedded = self.category_embedding(obs_categories.int())
+        name_embedded = self.name_embedding(obs_names.int())
+        value_embedded = self.value_embedding(obs_values)
+
+
+        obs_mask_add = torch.ones(len(age),4,dtype=torch.bool).to(device) #batch_size,4
+        obs_mask=torch.cat([obs_mask_add,obs_mask_],dim=1)
+
+        times_zero = torch.ones(len(age),4,4).to(device)
+        obs_times_R=torch.cat([times_zero,obs_times],dim=1)
+        R_time_embedded = self.time_embedding(obs_times_R.int())
+        R_star = self.time_relation(R_time_embedded)
+
+        event_emb =  category_embedded + name_embedded + value_embedded# (seq_len, embed_dim)
+        demo = torch.stack([age_embedded,gender_embedded,cancer_embedded,cancer_stratification_embedded],dim=1)
+        combined = torch.cat([demo,event_emb],dim=1) # (4 + N_events)
+
+
+        for block in self.mtaa_blocks:
+            combined = block(combined, R_star, obs_mask) #[batch, seq len, embed dim]
+              
+        event_classifier = self.event_classifier(combined[:,4:,:]) #(seq_len, evente_size) Get rid of demo; predict event category only for real events #[batch, seq len, N events]
+      
+        # masked average pooling
+        masked = combined * obs_mask.unsqueeze(-1)  # (batch_size, seq_len) -> broadcast mask to (batch_size, seq_len, embed_dim)
+        mask_sum = masked.sum(dim=1)
+        lengths = obs_mask.sum(dim=1).clamp(min=1)
+        rep = mask_sum / lengths.unsqueeze(-1) # (batch_size, embed_dim)
+
+        if representation: return rep
+
+        return event_classifier
+
+
+
+
+
+
+class EarlyStopping:
+    def __init__(self,patience=100, min_delta=0.001):
+        self.patience = patience
+        self.min_delta = min_delta
+        self.best_loss = float('inf')
+        self.counter = 0
+        self.should_stop = False
+        self.best_epoch=-1
+
+    def es(self,modeltype, epoch,val_loss, model,metrics):
+        save_path=f'Trained_models/bestmodel_{modeltype}.pth'    
+        path_metrics=f'Trained_models/metrics_bestmodel_{modeltype}.csv'
+
+        b_metrics=[]
+        if val_loss < self.best_loss - self.min_delta:
+            self.best_loss = val_loss
+            torch.save(model,save_path)
+            b_metrics.append(metrics)
+         
+            pd.DataFrame(b_metrics).to_csv(path_metrics)
+
+            print("Improved val loss")
+            self.best_epoch=epoch
+            self.counter = 0
+        else:
+            self.counter += 1
+            if self.counter >= self.patience:
+                self.should_stop = True
+                print(f"EARLY STOPPING, best epoch {self.best_epoch}")
+
+
+
+          
+

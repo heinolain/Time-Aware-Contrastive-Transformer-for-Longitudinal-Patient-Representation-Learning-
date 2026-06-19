@@ -1,1 +1,343 @@
+from collections import defaultdict
+import itertools
+from math import sqrt
+import random
+import pandas as pd
+import numpy as np
+from dateutil.relativedelta import relativedelta
+from datetime import datetime, timedelta
+import torch
+from torch import nn, Tensor
+import torch.optim as optim
+import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler, Subset
+from torch.amp import autocast, GradScaler
+import pickle
+import time
+import re
+from numpy.random import MT19937
+from numpy.random import RandomState, SeedSequence
+from Modules.Prepare_data import *
+from Modules.Model_modules import InfoNCE
+
+        
+class ICD10EmbedderLayers(nn.Module):
+    def __init__(self, embed_dim=128, prj_dim=256):
+        super().__init__()
+        self.level_1 = nn.Embedding(27, embed_dim,padding_idx=0) # 1 - 26, 0 for padding 
+        self.level_2 = nn.Embedding(11, embed_dim,padding_idx=0) #  1 - 10 for numbers, 0 for padding
+        self.level_3 = nn.Embedding(11, embed_dim,padding_idx=0) # 1 - 10 for numbers, 0 for padding
+        self.projection = nn.Sequential(
+            nn.Linear(embed_dim, embed_dim),  # projection layer
+            nn.ReLU(),
+            nn.Linear(embed_dim, prj_dim)
+        )
+
+    def forward(self, icd10):
+        icd10 = icd10.long()
+        level_1 = self.level_1(icd10[..., 0])
+        level_2 = self.level_2(icd10[..., 1])
+        level_3 = self.level_3(icd10[..., 2])
+        emb = 0.5*level_1 + 0.3*level_2 + 0.2*level_3 # sum of (batch_size, seq_len, embed_dim) along embed_dim
+        prj = self.projection(emb) # (batch_size, seq_len, prj_dim)
+        out = torch.mean(prj, dim=1) # (batch_size, prj_dim)
+        return out
+
+class MedicationEmbedderLayers(nn.Module):
+    def __init__(self, embed_dim=128, prj_dim=256):
+        super().__init__()
+        self.level_1 = nn.Embedding(27, embed_dim,padding_idx=0) # A - Z: 1 - 26, 0 for padding 
+        self.level_2 = nn.Embedding(11, embed_dim,padding_idx=0) # 0 - 9: 1 - 10, 0 for padding
+        self.level_3 = nn.Embedding(11, embed_dim,padding_idx=0) # 0 - 9: 1 - 10, 0 for padding
+        self.level_4 = nn.Embedding(27, embed_dim,padding_idx=0) # A - Z: 1 - 26, 0 for padding
+        self.level_5 = nn.Embedding(27*11*11, embed_dim,padding_idx=0) # max 3 last digits/char, 0 for padding
+        self.projection = nn.Sequential(
+            nn.Linear(embed_dim, embed_dim),  # projection layer
+            nn.ReLU(),
+            nn.Linear(embed_dim, prj_dim)
+        )
+
+    def forward(self, medication):
+        medication = medication.long()
+        
+        level_1 = self.level_1(medication[..., 0])
+        level_2 = self.level_2(medication[..., 1])
+        level_3 = self.level_3(medication[..., 2])
+        level_4 = self.level_4(medication[..., 3])
+        level_5 = self.level_5(medication[..., 4])
+        emb = 0.3*level_1 + 0.2*level_2 + 0.2*level_3 + 0.15*level_4 + 0.15*level_5 # sum of (batch_size, seq_len, embed_dim) along embed_dim
+        prj = self.projection(emb) # (batch_size, seq_len, prj_dim)
+        out = torch.mean(prj, dim=1) # (batch_size, prj_dim)
+        return out
+        
+# medications pretraining
+class ICD10Data(Dataset):
+        def __init__(self, icd10_dict):
+            self.data = []
+            for id, data in icd10_dict.items():
+                obs_icd10 = torch.tensor(data['obs_icd10'], dtype=torch.float32) # (N, 3) when layered
+                aug_icd10 = torch.tensor(data['aug_icd10'], dtype=torch.float32) # (M, N, 3) when layered 
+                self.data.append({
+                    "obs_icd10": obs_icd10,
+                    "aug_icd10": aug_icd10
+                    })
+        def __len__(self):
+            return len(self.data)
+        def __getitem__(self, idx):
+            return self.data[idx]
+
+class MedicationData(Dataset):
+        def __init__(self, icd10_dict):
+            self.data = []
+            for id, data in icd10_dict.items():
+                obs_medication = torch.tensor(data['obs_medication'], dtype=torch.float32) # (N, 5) when layered
+                aug_medication = torch.tensor(data['aug_medication'], dtype=torch.float32) # (M, N, 5) when layered 
+                self.data.append({
+                "obs_medication": obs_medication,
+                "aug_medication": aug_medication
+                })
+        def __len__(self):
+            return len(self.data)
+        def __getitem__(self, idx):
+            return self.data[idx]
+
+def set_seed(seed):
+    print(f"Using random seed {seed}")
+    random.seed(seed)                     # Python random module
+    np.random.seed(seed)
+    rs = RandomState(MT19937(SeedSequence(seed))) # NumPy
+    torch.manual_seed(seed)               # PyTorch CPU
+    torch.cuda.manual_seed(seed)          # PyTorch GPU
+    torch.cuda.manual_seed_all(seed)      # All GPUs (if using multi-GPU)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+def augment_events(patient_events, global_icd10_codes, change_ratio, global_medication_codes=None):
+    augmented_events = []
+
+    for event in patient_events:
+        if event.startswith("comorbidity_"):
+            code = extract_icd10_from_event(event) # Xxx
+            if not code:
+                augmented_events.append(event)
+                continue
+
+            # When changing only the last digit (same Xx)
+            if random.random() > change_ratio:
+                candidates = [c for c in global_icd10_codes if c.startswith(code[:2])] # include self in case there is no other option to augment
+            else:
+                # When changing both digits, restrict to the same prefix (same X)
+                candidates = [c for c in global_icd10_codes if c.startswith(code[:1])]
+
+            if candidates:
+                new_code = random.choice(candidates)
+                new_event = f"comorbidity_{new_code}"
+                augmented_events.append(new_event)
+            else:
+                 augmented_events.append(event)
+
+
+        elif global_medication_codes is not None and event in global_medication_codes:
+            if random.random() > change_ratio:
+                candidates = [c for c in global_medication_codes if c.startswith(event[:4])] # include self in case there is no other option to augment
+            else:
+                candidates = [c for c in global_medication_codes if c.startswith(event[:3])]
+
+            new_event = random.choice(candidates)
+            augmented_events.append(new_event)
+      
+
+        else:
+            augmented_events.append(event)
+
+    return augmented_events
+
+
+
+def prepare_medication_codes_layers(change_r,medication_codes, icd10_codes, n, N, M): # n is the number of inputs, N is the desired length for each input, M is the number of modifications/augmentations for constrastive learning with original ICD-10 codes
+    data = {}
+    for i in range(n):
+        obs_medication = [random.choice(medication_codes) for _ in range(N)]
+
+        aug_medication = [[process_code_letters(n) for n in augment_events(patient_events=obs_medication, global_icd10_codes=icd10_codes, change_ratio=change_r,global_medication_codes=medication_codes)] for _ in range(M)]
+        obs_medication = [process_code_letters(n) for n in obs_medication]
+
+        data[i] = {
+            "obs_medication": obs_medication,
+            "aug_medication": aug_medication
+        }
+
+    return data
+
+def prepare_icd10_codes_layers(change_r,icd10_vocab, icd10_codes, n, N, M): # n is the number of inputs, N is the desired length for each input, M is the number of modifications/augmentations for constrastive learning with original ICD-10 codes
+    data = {}
+    for i in range(n):
+        obs_icd10 = [random.choice(icd10_vocab) for _ in range(N)]
+        aug_icd10 = [[code_to_ids(n) for n in augment_events(obs_icd10, icd10_codes, change_ratio=change_r)] for _ in range(M)]
+        obs_icd10 = [code_to_ids(n) for n in obs_icd10]
+
+        data[i] = {
+            "obs_icd10": obs_icd10,
+            "aug_icd10": aug_icd10
+        }
+
+    return data
+
+
+from pathlib import Path
+
+def pretrain_medications(change_r,seed, medications,icd10_codes,num_epochs,embed_dim=64):
+    set_seed(seed)
+
+    medications_train_data_layers = prepare_medication_codes_layers(change_r,medications, icd10_codes, n=1000, N=100, M=25)
+    medications_val_data_layers = prepare_medication_codes_layers(change_r,medications, icd10_codes, n=200, N=100, M=25)
+
+    train_dataset = MedicationData(medications_train_data_layers)
+    train_loader = DataLoader(train_dataset, batch_size=256,shuffle=True,generator=torch.Generator().manual_seed(seed))
+    val_dataset = MedicationData(medications_val_data_layers)
+    val_loader = DataLoader(val_dataset, batch_size=256,shuffle=True,generator=torch.Generator().manual_seed(seed))
+
+    prj_dim = 256
+  
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = MedicationEmbedderLayers(embed_dim, prj_dim).to(device)
+    model = torch.compile(model)
+    criterion = InfoNCE(temperature=0.5)
+    optimizer = optim.Adam(model.parameters(), lr=1e-3)
+
+    train_losses = []
+    val_losses = []
+
+    M = 25
+
+    for epoch in range(num_epochs):
+
+        n_train = 0
+        n_val = 0
+    
+        model.train()
+        train_loss = 0
+
+        for i in train_loader:
+            obs_medication = i['obs_medication'].to(device)
+            aug_medication = i['aug_medication'].to(device)
+
+            # loop through augmented codes
+            for j in range(M):
+
+                optimizer.zero_grad()
+                z1 = model(obs_medication)
+                z2 = model(aug_medication[:, j, ...])
+                loss = criterion(torch.cat([z1, z2], dim=0))
+        
+                loss.backward()
+                optimizer.step()
+
+                n_train += 1
+                train_loss += loss.item()
+
+        model.eval()
+        val_loss = 0
+        with torch.no_grad():
+            for i in val_loader:
+                obs_medication = i['obs_medication'].to(device)
+                aug_medication = i['aug_medication'].to(device)
+
+                for j in range(M):
+
+                    optimizer.zero_grad()
+                    z1 = model(obs_medication)
+                    z2 = model(aug_medication[:, j, ...])
+                    loss= criterion(torch.cat([z1, z2], dim=0))
+                
+                    n_val += 1
+                    val_loss += loss.item()
+    
+            train_losses.append(train_loss/n_train)
+            val_losses.append(val_loss/n_val)
+            print(f"Epoch {epoch + 1}/{num_epochs}: Train Loss = {train_loss/n_train:.4f}, Validation Loss = {val_loss/n_val:.4f}")
+
+            torch.save(model, "Trained_submodules/submodule_medication_pretrained.pth") 
+
+
+def pretrain_icd10s(change_r,seed,icd10_codes,event_name_vocab,num_epochs,embed_dim=64): 
+    set_seed(seed)
+
+  
+    icd10_vocab = [k for k in event_name_vocab.keys() if k.startswith('comorbidity_')]
+
+    icd10_train_data_layers = prepare_icd10_codes_layers(change_r,icd10_vocab, icd10_codes, n=1000, N=100, M=25)
+    icd10_val_data_layers = prepare_icd10_codes_layers(change_r,icd10_vocab, icd10_codes, n=200, N=100, M=25) 
+
+
+    train_dataset = ICD10Data(icd10_train_data_layers)
+    train_loader = DataLoader(train_dataset, batch_size=256,shuffle=True,generator=torch.Generator().manual_seed(seed))
+    val_dataset = ICD10Data(icd10_val_data_layers)
+    val_loader = DataLoader(val_dataset, batch_size=256,shuffle=True,generator=torch.Generator().manual_seed(seed))
+
+
+    prj_dim = 256
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = ICD10EmbedderLayers(embed_dim, prj_dim).to(device)
+    model = torch.compile(model)
+    criterion = InfoNCE(temperature=0.5)
+    optimizer = optim.Adam(model.parameters(), lr=1e-3)
+
+    train_losses = []
+    val_losses = []
+
+    M = 25
+    print("Start epochs")
+
+    for epoch in range(num_epochs):
+
+
+        n_train = 0
+        n_val = 0
+    
+        model.train()
+        train_loss = 0
+
+        for i in train_loader:
+            obs_icd10 = i['obs_icd10'].to(device)
+            aug_icd10 = i['aug_icd10'].to(device)
+
+        # loop through augmented ICD-10 codes
+            for j in range(M):
+
+                optimizer.zero_grad()
+                z1 = model(obs_icd10)
+                z2 = model(aug_icd10[:, j, ...])
+                loss = criterion(torch.cat([z1, z2], dim=0))
+        
+                loss.backward()
+                optimizer.step()
+
+                n_train += 1
+                train_loss += loss.item()
+
+        model.eval()
+        val_loss = 0
+        with torch.no_grad():
+            for i in val_loader:
+                obs_icd10 = i['obs_icd10'].to(device)
+                aug_icd10 = i['aug_icd10'].to(device)
+
+                for j in range(M):
+
+                    optimizer.zero_grad()
+                    z1 = model(obs_icd10)
+                    z2 = model(aug_icd10[:, j, ...])
+                    loss= criterion(torch.cat([z1, z2], dim=0))
+                
+                    n_val += 1
+                    val_loss += loss.item()
+    
+        train_losses.append(train_loss/n_train)
+        val_losses.append(val_loss/n_val)
+        print(f"Epoch {epoch + 1}/{num_epochs}: Train Loss = {train_loss/n_train:.4f}, Validation Loss = {val_loss/n_val:.4f}")
+
+        torch.save(model, "Trained_submodules/submodule_diagnosis_pretrained.pth") 
+
 

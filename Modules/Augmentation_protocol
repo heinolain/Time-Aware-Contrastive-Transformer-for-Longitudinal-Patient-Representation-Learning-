@@ -1,1 +1,557 @@
+import random
+import numpy as np
+import pandas as pd
+import re
+import ast
+from dateutil.relativedelta import relativedelta
+from datetime import datetime, timedelta
+import time
+import torch
+
+from Modules.Prepare_data import *
+from Modules.Model_modules import set_seed
+
+def permute_window(names, categories, values, start_i, end_i):
+    # Zip the window
+    window = list(zip(names[start_i:end_i], categories[start_i:end_i], values[start_i:end_i]))
+    
+    # Shuffle
+    random.shuffle(window)
+    
+    # Split back
+    perm_names, perm_categories, perm_values = zip(*window) if window else ([], [], [], [])
+    
+    # Reconstruct full row
+    return (
+        list(names[:start_i]) + list(perm_names) + list(names[end_i:]),
+        list(categories[:start_i]) + list(perm_categories) + list(categories[end_i:]),
+        list(values[:start_i]) + list(perm_values) + list(values[end_i:])
+    )
+
+def augment_permutation(lengths, event_category, event_name, event_value):
+
+    window_ratios=np.random.uniform(0.1,0.3,size=len(lengths))
+
+    # choose a window
+    window_sizes = np.maximum(1, (window_ratios * lengths)).astype(int)
+    start_idxs = np.random.randint(0, lengths - window_sizes+1) #to include the last one boundary stuff check lit
+    end_idxs = start_idxs + window_sizes
+
+
+    permuted = [permute_window(n, ty, v, s, e) 
+            for n, ty, v, s, e in zip(event_name, event_category, event_value, start_idxs, end_idxs)]
+
+    # Unpack into separate sequences
+    perm_names, perm_categories, perm_values = zip(*permuted)
+
+    return np.array(perm_categories), np.array(perm_names), np.array(perm_values)
+
+
+# augment time - delete a window
+def augment_deletion(lengths, max_len,event_time, event_category, event_name, event_value,obs_mask): #lengths are true lengths
+
+    window_ratios=np.random.uniform(0.1,0.3,size=len(lengths))
+
+    # choose a window
+    window_sizes = np.maximum(1, (window_ratios * lengths)).astype(int)
+
+    start_idxs = np.random.randint(0, lengths - window_sizes+1) #to include the last one boundary stuff check lit
+    end_idxs = start_idxs + window_sizes
+
+    
+    new_values = [list(row[:s]) + list(row[e:]) for row, s, e in zip(event_value, start_idxs, end_idxs)]
+    new_names = [list(row[:s]) + list(row[e:])  for row, s, e in zip(event_name, start_idxs, end_idxs)]
+    new_categories = [list(row[:s]) + list(row[e:]) for row, s, e in zip(event_category, start_idxs, end_idxs)]
+    new_times = [list(row[:s]) + list(row[e:]) for row, s, e in zip(event_time, start_idxs, end_idxs)]
+    new_obs_mask = [list(row[:s]) + list(row[e:]) for row, s, e in zip(obs_mask, start_idxs, end_idxs)]
+ 
+    padded_new_times= pd.Series(new_times).apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=np.datetime64("2099-01-01 00:00:00")))
+
+    padded_new_categories= pd.Series(new_categories).apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    padded_new_names= pd.Series(new_names).apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    padded_new_values= pd.Series(new_values).apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    padded_new_obs_mask= pd.Series(new_obs_mask).apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+
+    return np.array(padded_new_times.tolist()), np.array(padded_new_categories.tolist()), np.array(padded_new_names.tolist()), np.array(padded_new_values.tolist()), np.array(padded_new_obs_mask.tolist())
+
+
+
+# augment time - add random noise (based on weeks)
+
+
+def augment_time_noise(event_times, start_times,weeks_noise):
+    
+
+    noise_days = np.random.randint(0, 7*weeks_noise,size=event_times.shape)
+    total_days = (event_times - start_times).astype('timedelta64[D]').astype(int)
+    
+    #Decide time of the day randomly
+    hours = np.random.randint(0, 23, size=event_times.shape)
+    minutes = np.random.randint(0, 59, size=event_times.shape)
+    time_offset = (hours.astype('timedelta64[h]') +
+               minutes.astype('timedelta64[m]'))
+
+    perturbed_days = total_days + noise_days
+    final_event_times=start_times + perturbed_days.astype('timedelta64[D]') + time_offset
+
+    return final_event_times
+
+# augment value - add random noise
+
+def augment_value(events_values): 
+    numeric = pd.to_numeric(events_values, errors='coerce')
+    noise = np.random.normal(loc=0, scale=0.05, size=len(events_values))  
+    value_aug = numeric + noise
+    return value_aug
+
+
+def augment_bmi(event_name):
+    aug_value=np.random.uniform(0,1,size=len(event_name))
+
+    return aug_value
+
+
+def augment_procedure(event_name, all_procedures):
+    aug_name = []
+    append = aug_name.append
+    rand_choice = random.choice
+
+    for x in event_name:
+        pick = rand_choice(all_procedures)
+        while pick == x:
+            pick = rand_choice(all_procedures)
+        append(pick)
+
+    return aug_name
+
+def augment_laboratories(event_name,all_laboratories):
+    
+    aug_name = []
+    append = aug_name.append
+    rand_choice = random.choice
+
+    for x in event_name:
+        pick = rand_choice(all_laboratories)
+        while pick == x:
+            pick = rand_choice(all_laboratories)
+        append(pick)
+
+    aug_value=np.random.uniform(0,1,size=len(event_name))
+    
+    return aug_name, aug_value
+
+
+
+
+
+def augment_medications(event_name, all_medications):
+
+    p_medications=[0.1, 0.4, 0.4, 0.1]
+    cat_medications=['Level1','Level2','Level3','Level4']
+    aug_medications=np.random.choice(cat_medications, size=1,p=p_medications)
+      
+
+    if aug_medications=='Level1':
+        candidates = [c for c in all_medications if not c.startswith(event_name[:1])] # Any from other letter
+            
+    elif aug_medications=='Level2':
+        candidates = [c for c in all_medications if ((c.startswith(event_name[:1]))&(~c.startswith(event_name[:3])))] # Same letter but not the same first 3
+        if len(candidates)<1:
+            candidates = [c for c in all_medications if (c.startswith(event_name[:1]))]
+            if len(candidates)>1:
+                candidates.remove(event_name)
+
+    elif aug_medications=='Level3':
+        candidates = [c for c in all_medications if ((c.startswith(event_name[:3]))&(~c.startswith(event_name[:4])))] 
+        if len(candidates)<1:
+            candidates = [c for c in all_medications if (c.startswith(event_name[:3]))]
+            if len(candidates)>1:
+                candidates.remove(event_name)
+
+
+    elif aug_medications=='Level4':
+        candidates = [c for c in all_medications if c.startswith(event_name[:4])]
+        if len(candidates)>1:
+            candidates.remove(event_name) #remove itself if many options
+
+
+    aug_name = random.choice(candidates)
+
+    return aug_name
+
+
+def augment_icd10(event_name,all_icd10s):
+    p_icd10s=[0.2, 0.6, 0.2]
+    cat_icd10s=['Level1','Level2','Level3']
+    aug_icd10s=np.random.choice(cat_icd10s, size=1,p=p_icd10s)
+        
+    #Replace this by taking last 3 letters?
+    code = extract_icd10_from_event(event_name) # Xxx
+
+
+    if aug_icd10s=='Level1':
+        candidates = [c for c in all_icd10s if not c.startswith(code[:1])] #All but from same letter
+
+
+    elif aug_icd10s=='Level2':
+        candidates = [c for c in all_icd10s if ((c.startswith(code[:1]))&(~c.startswith(code[:2])))] # All from same letter
+        if len(candidates)<1:
+            candidates = [c for c in all_icd10s if (c.startswith(code[:1]))]
+            if len(candidates)>1:
+                candidates.remove(event_name)
+ 
+
+    else: 
+        candidates = [c for c in all_icd10s if c.startswith(code[:2])] #only last different
+        if len(candidates)>1:
+            candidates.remove(code) #remove itself if many options
+
+    new_code = random.choice(candidates)
+    aug_name = f"comorbidity_{new_code}"
+
+    return aug_name   
+
+
+def augment_category(event_categories,all_icd10s, all_medications, all_laboratories, all_procedures):
+
+    #Procedure, Medication, Laboratory, BMI, Diagnosis
+    dict_candidates= {'BMI':['measurement'], 'Laboratory':all_laboratories, 'Diagnosis':all_icd10s, 'Medication':all_medications, 'Procedure':all_procedures}
+    dict_vals= {'BMI':np.linspace(0, 1, 1000), 'Laboratory':np.linspace(0, 1, 1000), 'Diagnosis':[1], 'Medication':[1], 'Procedure':[1]}
+
+    dict_keywords={'BMI':['Laboratory','Diagnosis','Medication','Procedure'], 'Laboratory':['BMI','Diagnosis','Medication','Procedure'], 'Diagnosis':['BMI','Laboratory','Medication','Procedure'], 'Medication':['BMI','Laboratory','Diagnosis','Procedure'], 'Procedure':['BMI','Laboratory','Diagnosis','Medication']}
+
+    # First sample from which category new event is sampled
+    aug_categories = [np.random.choice(dict_keywords[c]) for c in event_categories]
+    aug_names = [np.random.choice(dict_candidates[a]) for a in aug_categories]
+    aug_values = [np.random.choice(dict_vals[a]) for a in aug_categories]
+
+    return aug_categories, aug_names, aug_values
+
+
+
+
+def aug_data(data, p_event, p_windows, prop_time_noise,noise_weeks,event_category_vocab,event_name_vocab,comorbidities,medications, laboratories, procedures,icd10_codes,seed):
+    set_seed(seed)
+
+    
+    data['time_0'] = data['time_0'].apply(pd.to_datetime)
+  
+
+    max_len=data['len_event_sequence'].max()
+    obs_mask= np.stack(data['obs_mask'].to_numpy(),axis=0)
+    o_obs_mask= np.stack(data['obs_mask'].to_numpy(),axis=0)
+
+    event_categories= np.stack(data['event_category'].to_numpy(),axis=0)
+    event_values=np.stack(data['scaled_value'].to_numpy(),axis=0)
+    event_names=np.stack(data['event_name'].to_numpy(),axis=0)
+    event_times=np.stack(data['event_time'].to_numpy(),axis=0)
+
+    o_event_times=np.stack(data['event_time'].to_numpy(),axis=0)
+    o_event_names=np.stack(data['event_name'].to_numpy(),axis=0)
+    o_event_categories=np.stack(data['event_category'].to_numpy(),axis=0)
+    o_event_values=np.stack(data['scaled_value'].to_numpy(),axis=0)
+
+    value_mask=np.stack(data['ignore_valaug'].to_numpy(),axis=0) #Created during scaling; True for bmi and numerical laboratories
+
+ 
+
+    n_patients=len(data)
+
+    mask_deletion = np.random.rand(n_patients) < p_windows  # mask to indicate if sequence will get deletion 
+    mask_permutation = (~mask_deletion) & (np.random.rand(n_patients) < p_windows) # if part of sequence deleted, no further augmentations needed
+
+    # Create event augmentation mask for locations where 
+    mask_event_level_aug = ~(mask_deletion | mask_permutation) # if sequence permuted or part deleted, no further augmentations needed
+    mask_events = (np.random.rand(n_patients, max_len) < p_event) & (mask_event_level_aug[:, None]) & obs_mask # mask to indicate which events to be augmented [N patietns, seq_len]
+
+    # Sample augmentation types; size [N_patients, seq_len] that will then be utilized with masks
+    aug_types = ['Category','Name','Value']
+    augs=np.array(np.random.choice(aug_types, size=(n_patients,max_len))) #augmentation type; [N_patients, seq_len] ->  applied only to positions indicated by mask_events
+    
+ 
+    len_sequences=data['len_event_sequence'].values
+    aug_times_del, aug_categories_del, aug_names_del, aug_values_del, aug_obs_mask_del = augment_deletion(len_sequences[mask_deletion].copy(), max_len,event_times[mask_deletion].copy(),event_categories[mask_deletion].copy(), event_names[mask_deletion].copy(), event_values[mask_deletion].copy(),obs_mask[mask_deletion].copy()) # deletion; feed only sequences that will get deletion 
+    aug_categories_perm, aug_names_perm, aug_values_perm = augment_permutation(len_sequences[mask_permutation].copy(),event_categories[mask_permutation].copy(), event_names[mask_permutation].copy(), event_values[mask_permutation].copy()) # permutation; feed only sequences that will get permutaiton
+
+
+
+    final_mask_cat = (augs == 'Category') & mask_events & obs_mask
+    aug_categories_c, aug_names_c, aug_values_c=augment_category(event_categories[final_mask_cat].copy(),comorbidities.copy(), medications.copy(), laboratories.copy(), procedures.copy())
+    
+
+
+    final_mask_name = (augs == 'Name') & mask_events & obs_mask
+    # Create specified masks for different ctagories
+    final_mask_name_icd10 = (event_categories == 'Diagnosis') & final_mask_name
+    final_mask_name_medications = (event_categories == 'Medication')& final_mask_name
+    final_mask_name_procedure = (event_categories == 'Procedure') & final_mask_name 
+    final_mask_name_laboratories = (event_categories == 'Laboratory') & final_mask_name
+    final_mask_name_bmi = (event_categories == 'BMI') & final_mask_name
+
+  
+   
+    #use regular function without map and zip as returns only one element per element
+    aug_names_icd10=[augment_icd10(x, icd10_codes) for x in event_names[final_mask_name_icd10]]
+    aug_names_medications=[augment_medications(x, medications) for x in event_names[final_mask_name_medications]]
+
+ 
+
+#
+    aug_names_proc =augment_procedure(event_names[final_mask_name_procedure].copy(),procedures.copy())
+    aug_names_laboratories, aug_values_laboratories =augment_laboratories(event_names[final_mask_name_laboratories].copy(),laboratories.copy())
+    aug_values_bmi =augment_bmi(event_names[final_mask_name_bmi].copy())
+
+   
+
+    final_mask_value = (augs == 'Value') & mask_events & obs_mask & ~value_mask #opposite of value mask makes sure only Laboratory and BMI get augmented
+    aug_values_v=augment_value(event_values[final_mask_value].copy()) #Note! ~3% of values negative after augmentation
+
+
+    # At positions aug=category, replace event categories with aug_categories_c, event names with aug_names_c and event values with aug_values_c
+    event_categories[final_mask_cat] = aug_categories_c
+    event_names[final_mask_cat] = aug_names_c
+    event_values[final_mask_cat] = aug_values_c
+
+    # At positions aug=name, replace event names with aug_names_n and event_values with aug_values_n
+
+    
+    event_names[final_mask_name_icd10] = aug_names_icd10
+    event_names[final_mask_name_medications] = aug_names_medications
+    event_names[final_mask_name_procedure] = aug_names_proc
+    event_names[final_mask_name_laboratories] = aug_names_laboratories
+
+    event_values[final_mask_name_laboratories] = aug_values_laboratories
+    event_values[final_mask_name_bmi] = aug_values_bmi
+
+    # At positions aug=value, replace event_values with aug_values_v
+    event_values[final_mask_value] = aug_values_v
+
+
+    #At positions mask_deletion==True, replace event categories, values, names, times and observation mask with del_aug versions
+    event_categories[mask_deletion]=aug_categories_del
+    event_names[mask_deletion]=aug_names_del
+    event_times[mask_deletion]=aug_times_del
+    event_values[mask_deletion]=aug_values_del
+    obs_mask[mask_deletion]=aug_obs_mask_del
+
+    #At positions mask_permutation==True, replace event categories, values and names mask with perm_aug versions
+    event_categories[mask_permutation]=aug_categories_perm
+    event_names[mask_permutation]=aug_names_perm
+    event_values[mask_permutation]=aug_values_perm
+
+    
+
+    time_0s=data['time_0'].values
+    time_0s_matrix=np.repeat(time_0s[:, None], max_len, axis=1) 
+
+
+
+    before_sort_category=event_categories.copy()
+    before_sort_values=event_values.copy()
+    before_sort_names=event_names.copy()
+    before_sort_times=event_times.copy()
+
+
+    mask_time_noise=(np.random.rand(n_patients, max_len) < prop_time_noise) & obs_mask
+    aug_time_noise=augment_time_noise(event_times[mask_time_noise].copy(), time_0s_matrix[mask_time_noise].copy(),noise_weeks)
+
+    event_times[mask_time_noise]=aug_time_noise
+
+    nonsorted_aug_times=event_times.copy()
+
+
+    #sort the event sequences according to the added noise
+
+    sort_idx = np.argsort(event_times, axis=1)  # shape (N, M)
+    event_times=np.take_along_axis(event_times, sort_idx, axis=1)
+    event_values = np.take_along_axis(event_values, sort_idx, axis=1)
+    event_categories = np.take_along_axis(event_categories, sort_idx, axis=1)
+    event_names = np.take_along_axis(event_names, sort_idx, axis=1)
+
+
+
+    # gender, cancer_stratification and cancer into integers already during prepping
+
+    #Create med and icd10 masks for augmentations
+  
+    aug_mask_icd10 = (event_categories == 'Diagnosis')
+    aug_mask_medications = (event_categories == 'Medication')
+    aug_mask_procedurelabbmi = np.isin(event_categories, ['Procedure','Laboratory','BMI'])
+
+    a_none_mask = ~(aug_mask_procedurelabbmi | aug_mask_medications | aug_mask_icd10 )
+
+
+    obs_mask_icd10 = (o_event_categories == 'Diagnosis')
+    obs_mask_medications = (o_event_categories == 'Medication')
+    obs_mask_procedurelabbmi = np.isin(o_event_categories, ['Procedure','Laboratory','BMI'])
+
+
+    # Categories into integers
+    event_category_vocab['0']=0
+    mapping_category = np.vectorize(event_category_vocab.get)
+    aug_categories=mapping_category(event_categories) 
+    obs_categories=mapping_category(o_event_categories) 
+    
+ 
+    event_name_vocab['0']=0
+    mapping_name = np.vectorize(event_name_vocab.get)
+
+    nonlayered_obs_names=o_event_names.copy()
+    nonlayered_aug_names=event_names.copy()
+    nonlayered_obs_names=mapping_name(nonlayered_obs_names) 
+    nonlayered_aug_names=mapping_name(nonlayered_aug_names) 
+
+    aug_proclabmi=mapping_name(event_names[aug_mask_procedurelabbmi]) 
+    obs_proclabmi=mapping_name(o_event_names[obs_mask_procedurelabbmi]) 
+
+
+    #Create (N_patients, seq_len, 5) matrix and replace values there 
+    obs_event_names=np.full((o_event_names.shape[0],o_event_names.shape[1],5),999)
+    aug_event_names=np.full((event_names.shape[0],event_names.shape[1],5),999)
+
+    #Add the values as the first element of 3rd dimension
+    #Get location of the indices from where mask was created
+    rows_o, cols_o = np.where(obs_mask_procedurelabbmi)
+    obs_event_names[rows_o, cols_o, 0] = obs_proclabmi
+
+    rows_a, cols_a = np.where(aug_mask_procedurelabbmi)
+    aug_event_names[rows_a, cols_a, 0] = aug_proclabmi
+    #next step; layer icd10
+   
+    obs_layered_icd10= [code_to_ids(x) for x in o_event_names[obs_mask_icd10]]
+ 
+    aug_layered_icd10= [code_to_ids(x) for x in event_names[aug_mask_icd10]]
+    rows_oi, cols_oi = np.where(obs_mask_icd10)
+    obs_event_names[rows_oi, cols_oi, :3] = obs_layered_icd10
+    rows_ai, cols_ai = np.where(aug_mask_icd10)
+    aug_event_names[rows_ai, cols_ai, :3] = aug_layered_icd10
+
+
+
+    obs_layered_medications= [process_code_letters(x) for x in o_event_names[obs_mask_medications]]
+    aug_layered_medications= [process_code_letters(x) for x in event_names[aug_mask_medications]]
+    
+    rows_om, cols_om = np.where(obs_mask_medications)
+    obs_event_names[rows_om, cols_om, :5] = obs_layered_medications
+    rows_am, cols_am = np.where(aug_mask_medications)
+    aug_event_names[rows_am, cols_am, :5] = aug_layered_medications
+
+    
+
+    #Replace values 
+    obs_event_names[~o_obs_mask] = [0,0,0,0,0] #nonmodified obs_mask
+    aug_event_names[~np.stack(obs_mask)] = [0,0,0,0,0] #modified obs_mask
+      
+
+    #Create new columns and place the augmented arrays there
+    #Add values, categories, names and mask into df
+    data['aug_values']=event_values.tolist()
+    data['aug_categories']=aug_categories.tolist()
+    data['aug_names']=aug_event_names.tolist()
+    data['aug_mask']=obs_mask.tolist()
+    data['aug_icd10']=aug_mask_icd10.tolist()
+    data['aug_medications']=aug_mask_medications.tolist()
+    data['nonlayered_aug_names']=nonlayered_aug_names.tolist()
+
+    data['obs_values']=o_event_values.tolist()
+    data['obs_categories']=obs_categories.tolist()
+    data['obs_names']=obs_event_names.tolist()
+    data['nonlayered_obs_names']=nonlayered_obs_names.tolist()
+
+
+    # Add +1 as 0 is pading
+    o_deltas = o_event_times - time_0s_matrix  # timedelta64[ns]
+    o_days_since = o_deltas / np.timedelta64(1, "D")
+    o_years = (o_days_since // 365).astype(int)
+    o_remaining_days = o_days_since % 365
+    o_months = (o_remaining_days // 30).astype(int)
+    o_remaining_days = o_remaining_days % 30
+    o_days = o_remaining_days.astype(int)
+    o_remaining_time = o_remaining_days-o_days
+    o_hours=(o_remaining_time*24).astype(int)
+    obs_times = np.stack([o_years+1, o_months+1, o_days+1, o_hours+1], axis=-1)
+
+   
+
+    a_deltas = np.stack(event_times) - time_0s_matrix  # timedelta64[ns]
+    a_days_since = a_deltas / np.timedelta64(1, "D")
+    a_years = (a_days_since // 365).astype(int)
+    a_remaining_days = a_days_since % 365
+    a_months = (a_remaining_days // 30).astype(int)
+    a_remaining_days = a_remaining_days % 30
+    a_days = a_remaining_days.astype(int)
+    a_remaining_time = a_remaining_days-a_days
+    a_hours=(a_remaining_time*24).astype(int)
+    aug_times = np.stack([a_years+1, a_months+1, a_days+1, a_hours+1], axis=-1)
+
+    # Change 2099 to 0
+    obs_times[~o_obs_mask] = 0 #nonmodified obs_mask
+    aug_times[~np.stack(obs_mask)] = 0 #modified obs_mask
+
+    data['aug_time']=aug_times.tolist()
+    data['obs_time']=obs_times.tolist()
+
+
+    return data
+
+
+
+
+def prepare_data_masked(df, event_name_vocab,event_category,all_laboratories,all_medications,all_procedures,all_icd10s,seed):
+    set_seed(seed)
+
+
+    dict_candidates= {event_category['BMI']:['measurement'], event_category['Laboratory']:all_laboratories, event_category['Diagnosis']:all_icd10s, event_category['Medication']:all_medications, event_category['Procedure']:all_procedures}
+
+    # start collecting each patient's information
+    dict = {}
+
+    for i in range(len(df)):
+        row = df.iloc[i]
+        len_sequence = row.len_event_sequence
+
+        obs_names = row.nonlayered_obs_names # string
+        obs_categories = row.obs_categories # string
+
+
+        masked_events = obs_names[:] #copy the original events
+        target_events = [-100] * len(obs_names)  # Default: ignore all tokens in loss computation
+        num_masked = max(1, int(len_sequence * 0.15))  # 30% of tokens, at least one
+        mask_indices = random.sample(range(0, len_sequence), num_masked)  # Randomly select tokens to mask
+        for idx in mask_indices:
+            target_events[idx] = obs_names[idx]  # Store original event for loss computation
+            prob = random.random()
+            if prob < 0.8:
+                masked_events[idx] = event_name_vocab['[MASK]']  # 80% replace with [MASK]
+            elif prob < 0.9:
+                obs_category_idx=obs_categories[idx] #for this index, check what event category it is
+                candidates_random_event = dict_candidates[obs_category_idx] #create candidate set from corresponding event categories
+                new_event=random.choice(candidates_random_event)
+
+                masked_events[idx] = event_name_vocab[new_event]  # 10% replace with random token
+
+            # 10% keep unchanged (no need to modify masked_events[idx])
+
+
+
+
+
+        dict[row.id] = {
+            "cancer_diagnosis": row.cancer_diagnosis,
+            "age_at_diagnosis": row.age_at_diagnosis,
+            "gender": row.gender,
+            "cancer_stratification": row.cancer_stratification,
+            "obs_time": row.obs_time,
+            "event_category":row.event_category,
+            "obs_categories": row.obs_categories,
+            "changed_events": masked_events,
+            "obs_values": row.obs_values,
+            "obs_mask": row.obs_mask,
+            "nonlayered_obs_names":row.nonlayered_obs_names,
+            "target_events": target_events,
+            "time_0":row.time_0,
+        }
+
+    return dict
+
 

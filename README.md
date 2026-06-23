@@ -29,9 +29,8 @@ Columns event_category, event_name, event_time, event_value, and ignore_valaug a
 5. Vocabularities will contain created vocabularities.
 
 # Usage
-
-1. Run "Prepare_data.ipynp"
-2. Run "Run_models.ipynb"
+1. Create environement with required libraries
+2. Run Run_workflow.py
 
 # Citation
 If you use this code, please cite:

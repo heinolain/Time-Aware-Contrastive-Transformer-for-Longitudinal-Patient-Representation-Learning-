@@ -1,9 +1,133 @@
-
-
-
-from Modules.Metrics import *
-from Modules.Model_modules import *
+import random
+import numpy as np
 import pandas as pd
+import re
+import ast
+from dateutil.relativedelta import relativedelta
+from datetime import datetime, timedelta
+import time
+import pickle
+import json
+
+from Modules import *
+from Modules.Augmentation_protocol import aug_data, prepare_data_masked
+from Modules.Prepare_data import prep_for_training, prepare_vocabs
+from Modules.Pretraining_submodules import pretrain_icd10s, pretrain_medications
+from Modules.Model_modules import prep_for_TACTs, prep_for_ClinicalTAAT, set_seed
+from Modules import TACT_module, TACT_without_pretraining_module, ClinicalTAAT_module
+from Modules.Metrics import *
+
+def run_preparation():
+# Prepare vocabularities
+    df=pd.read_csv('Data/data.csv') #Full dataset; need to include all possible event names
+    prepare_vocabs(df)
+
+    #Load created vocabularities
+    with open('Vocabularities/cancer_to_index.json', 'r') as f:
+        cancer_to_index=json.load(f) 
+
+    with open('Vocabularities/cancer_stratification_to_index.json', 'r') as f:
+        cancer_stratification_to_index=json.load(f) 
+
+    with open('Vocabularities/gender_to_index.json', 'r') as f:
+        gender_to_index=json.load(f) 
+
+    with open('Vocabularities/event_category_vocab.json', 'r') as f:
+        event_category_vocab=json.load(f) 
+
+    with open('Vocabularities/event_name_vocab.json', 'r') as f:
+        event_name_vocab=json.load(f) 
+
+    with open('Vocabularities/medications.json', 'r') as f:
+        medications=json.load(f) 
+
+    with open('Vocabularities/icd10_codes.json', 'r') as f:
+       icd10_codes=json.load(f) 
+    
+    with open('Vocabularities/comorbidities.json', 'r') as f:
+        comorbidities=json.load(f) 
+
+    with open('Vocabularities/laboratory_tests.json', 'r') as f:
+        laboratories=json.load(f) 
+
+    with open('Vocabularities/procedures.json', 'r') as f:
+        procedures=json.load(f) 
+
+
+
+    #Prepare datasets for augmentation
+
+    for dataset in ['val','test','train']:
+        df=pd.read_csv(f'Data/{dataset}_data.csv')
+        df_prepped=prep_for_training(df, gender_to_index=gender_to_index, cancer_stratification_to_index=cancer_stratification_to_index, cancer_to_index=cancer_to_index,max_len=1000)
+        df_prepped.to_pickle(f"Data/{dataset}_data_readytoaugment.pkl")
+
+
+
+    #Create augmentated and masked datasets
+
+    for dataset in ['val','test','train']:
+        df=pd.read_pickle(f'{dataset}_data_readytoaugment.pkl')
+
+        df_aug= aug_data(df.copy(),p_event=0.3,p_windows=0.1,prop_time_noise=0.1,noise_weeks=12,event_category_vocab=event_category_vocab,event_name_vocab=event_name_vocab,comorbidities=comorbidities,medications=medications, laboratories=laboratories,icd10_codes=icd10_codes,procedures=procedures,seed=42)
+        dict_aug=df_aug.set_index('id').to_dict(orient='index')
+        with open(f'Data/{dataset}_data_augmented.pkl', 'wb') as f:
+            pickle.dump(dict_aug, f)
+
+    
+
+        dict_masked= prepare_data_masked(df_aug, seed=42, event_name_vocab=event_name_vocab, event_category=event_category_vocab, all_laboratories=laboratories,all_medications=medications,all_procedures=procedures,all_icd10s=comorbidities)
+        with open(f'Data/{dataset}_data_masked.pkl', 'wb') as f:
+            pickle.dump(dict_masked, f)
+
+
+
+
+def pretrain_submodules(change_ratio=0.75,seed=42,embedding_dim=32):
+    with open('Vocabularities/medications.json', 'r') as f:
+        medications=json.load(f)
+
+    with open('Vocabularities/icd10_codes.json', 'r') as f:
+        icd10_codes=json.load(f)
+
+    with open('Vocabularities/event_name_vocab.json', 'r') as f:
+        event_name_vocab=json.load(f)
+
+    pretrain_icd10s(change_r=change_ratio,seed=seed, icd10_codes=icd10_codes,event_name_vocab=event_name_vocab,num_epochs=5,embed_dim=embedding_dim)
+    pretrain_medications(change_r=change_ratio,seed=seed,medications=medications,icd10_codes=icd10_codes,num_epochs=5,embed_dim=embedding_dim)
+
+
+def train_tact(num_epochs=300,seed=42):
+    # Train TACT
+    set_seed(seed)
+    train_data, val_data, ncancers, nname,ncancer_stratifications, ncategories = prep_for_TACTs(pretrain=True)
+
+    path_icd10s = "Trained_submodules/submodule_diagnosis_pretrained.pth"
+    path_medications = "Trained_submodules/submodule_medication_pretrained.pth"
+
+    model=TACT_module.TACT(num_epochs=num_epochs,num_cancer=ncancers,num_name=nname,num_cancer_stratification=ncancer_stratifications,num_category=ncategories)
+    model.fit(dataset_train=train_data,dataset_val=val_data,seed=seed,icd10_path=path_medications,medications_path=path_medications)
+
+
+def train_tact_without_pretraining(num_epochs=300, seed=42):
+    # Train TACT without pretrain
+
+    set_seed(seed)
+    train_data, val_data, ncancers, nname,ncancer_stratifications, ncategories = prep_for_TACTs(pretrain=False)
+
+    model=TACT_without_pretraining_module.TACT_without_pretraining(num_epochs=num_epochs,num_cancer=ncancers,num_name=nname,num_cancer_stratification=ncancer_stratifications,num_category=ncategories)
+    model.fit(dataset_train=train_data,dataset_val=val_data,seed=seed)
+
+
+def train_clinicalTAAT(num_epochs=300,seed=42):
+# Train ClinicalTAAT
+    set_seed(seed)
+    train_data, val_data, ncancers, nname,ncancer_stratifications, ncategories = prep_for_ClinicalTAAT()
+
+    model=ClinicalTAAT_module.ClinicalTAAT(num_epochs=num_epochs,num_cancer=ncancers,num_name=nname,num_cancer_stratification=ncancer_stratifications,num_category=ncategories)
+    model.fit(dataset_train=train_data,dataset_val=val_data,seed=s)
+
+
 
 def get_results(n_neighbors=50):
     for modeltype in ['ClinicalTAAT','TACT_without_pretraining','TACT']:
@@ -11,4 +135,17 @@ def get_results(n_neighbors=50):
         df= pd.read_pickle(f'Trained_models/patient_representations_{modeltype}.pkl')
         plot_results(df,model,model_type, n_neighbors)
 
+
+#1st run data preparation; create augmentations, masked learning objectives and vocabularities
+run_preparation()
+
+#2nd pretrain hierarchical submodules for embedding diagnoses and medications
+pretrain_submodules(change_ratio=0.75,seed=42,embedding_dim=32)
+
+#3rd train models
+train_tact(num_epochs=300,seed=42)
+train_tact_without_pretraining(num_epochs=300, seed=42)
+train_clinicalTAAT(num_epochs=300,seed=42)
+
+#4th get results
 get_results()

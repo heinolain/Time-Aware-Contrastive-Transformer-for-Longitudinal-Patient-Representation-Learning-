@@ -1,1 +1,169 @@
+import numpy as np
+import pandas as pd
+import re
+import torch
+import json
+import ast
+
+# Create observation, diagnosis and medication masks
+# Change static information from words to integers
+# Create vocabularities for mapping from words to integers
+
+def prep_for_training(df, gender_to_index,cancer_stratification_to_index,cancer_to_index,max_len):
+    
+
+    obs_mask = np.zeros((len(df), max_len), dtype=bool)
+    for i in range(len(df)):
+        obs_mask[i, :df['len_event_sequence'].values[i]] = True
+        
+    df['obs_mask']=obs_mask.tolist()  
+
+    df['event_category'] = df['event_category'].apply(ast.literal_eval)
+    df['event_name'] = df['event_name'].apply(ast.literal_eval)
+    df['event_value'] = df['event_value'].apply(ast.literal_eval)
+    df['event_time'] = df['event_time'].str.findall(r"'([^']+)'")
+    df['event_time'] = df['event_time'].apply(pd.to_datetime)
+
+    df['event_category'] = df['event_category'].apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    df['event_name'] = df['event_name'].apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    df['event_value'] = df['event_value'].apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    df['event_time'] = df['event_time'].apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=pd.Timestamp("2099-01-01 00:00:00")))
+
+        
+    event_categories= np.stack(df['event_category'].to_numpy(),axis=0)
+    mask_icd10 = (event_categories == 'Diagnosis')
+    mask_medications = (event_categories == 'Medication')
+
+    df['obs_icd10']=mask_icd10.tolist()  
+    df['obs_medication']=mask_medications.tolist() 
+    df['obs_icd10'] = df['obs_icd10'].apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+    df['obs_medication'] = df['obs_medication'].apply(lambda x: np.pad(x, (0, max_len - len(x)), mode='constant', constant_values=0))
+
+
+    # gender, cancer_stratification and cancer into integers
+
+    df['cancer_diagnosis']=df['cancer_diagnosis'].map(cancer_to_index)
+    df['cancer_stratification']=df['cancer_stratification'].map(cancer_stratification_to_index)
+    df['gender']=df['gender'].map(gender_to_index)
+
+        
+    return df
+
+
+
+def code_to_ids(code):
+    code = code.split('_')[1]
+    level_1 = ord(code[0]) - ord('A') + 1   #Start from 1; 0 for padding 
+    level_2 = int(code[1]) + 1  #Start from 1; 0 for padding
+    level_3 = int(code[2]) + 1    #Start from 1; 0 for padding 
+    return [level_1, level_2, level_3]
+
+
+def char_to_index(c):
+    if 'A' <= c <= 'Z':
+        return ord(c) - ord('A') + 1 # 1 - 26
+    if c.isdigit():
+        return int(c) + 1 # 1 - 10
+    return 0
+
+def process_code_letters(code):
+    length = len(code)
+    # take first 4 letters to be layered and the remaining as 1 embedding (or pad with zeros) => a total of 5 layers (4 hierarchical + 1 normal)
+    layers = []
+    if length > 4:
+        letters = code[:4]
+        for i in range(0, 4):
+            layers.append(char_to_index(letters[i]))
+        suff = [char_to_index(c) for c in code[4:]] # remaining part
+
+        layers.append(sum([x * y for x,y in zip(suff, [100, 10, 1])])) # sum into one and make as 5th layer 
+
+    else:
+        for i in range(0, length):
+            layers.append(char_to_index(code[i]))
+        layers += [0] * (5 - length)
+    return layers
+
+def extract_icd10_from_event(event):
+    match = re.match(r"comorbidity_([A-Z]\d{2})", event)
+    return match.group(1) if match else None
+
+def prepare_global_reference(global_event_list):
+    """Builds global lookup for ICD10 codes and blood test groups."""
+    global_icd10_codes = set()
+
+    for event in global_event_list:
+        icd10 = extract_icd10_from_event(event)
+        if icd10:
+            global_icd10_codes.add(icd10)
+
+    return global_icd10_codes
+
+
+def prepare_vocabs(df): #df contains all event names, event categories
+
+    # extract all diagnosis codes and measurement + static information; together with their category
+    event_names = set([feature for f in [eval(feature_list) for feature_list in df.event_name] for feature in f])
+    
+    event_name_vocab = {'[PAD]': 0, '[MASK]': 1, '[UNK]': 2} # 0: padded value for features, 1: masking, 2: for unknown events that likely appear in validation set
+    event_name_vocab.update({feature: idx+3 for idx, feature in enumerate(sorted(event_names))}) # change event to indices, starting from 3
+
+    event_category_list = set([et for l in [eval(category_list) for category_list in df.event_category] for et in l])
+    event_category_vocab = {'[PAD]': 0, '[MASK]': 1, '[UNK]': 2} 
+    event_category_vocab.update({feature: idx+3 for idx, feature in enumerate(sorted(event_category_list))} )# start from 3, 0 as padded value, 1 mask and 2 unknown
+
+    genders = {"Female", "Male"}
+    gender_to_index = {gender: idx+1 for idx, gender in enumerate(sorted(genders))}
+
+    cancer_stratification = set(df.cancer_stratification)
+    cancer_stratification_to_index = {cancer_stratification: idx+1 for idx, cancer_stratification in enumerate(sorted(cancer_stratification))}
+
+    cancer = set(df.cancer_diagnosis)
+    cancer_to_index = {cancer: idx+1 for idx, cancer in enumerate(sorted(cancer))}
+
+    icd10_codes = prepare_global_reference(event_names) # extract all ICD10 codes, use this for both training and validation sets
+    
+    comorbidities = {x for x in event_names if x.startswith('comorbidity')}
+
+    df['event_category'] = df['event_category'].apply(ast.literal_eval)
+    df['event_name'] = df['event_name'].apply(ast.literal_eval)
+
+    df_exploded = df.explode(['event_category','event_name'])
+    procedures=df_exploded[df_exploded['event_category']=='Procedure'].copy()['event_name'].unique()
+    laboratory_tests=df_exploded[df_exploded['event_category']=='Laboratory'].copy()['event_name'].unique()
+    medications=df_exploded[df_exploded['event_category']=='Medication'].copy()['event_name'].unique()
+
+
+    with open('Vocabularities/event_category_vocab.json', 'w') as f:
+        json.dump(event_category_vocab, f) 
+
+    with open('Vocabularities/event_name_vocab.json', 'w') as f:
+        json.dump(event_name_vocab, f) 
+
+    with open('Vocabularities/cancer_to_index.json', 'w') as f:
+        json.dump(cancer_to_index, f) 
+
+    with open('Vocabularities/cancer_stratification_to_index.json', 'w') as f:
+        json.dump(cancer_stratification_to_index, f) 
+
+    with open('Vocabularities/gender_to_index.json','w') as f:
+        json.dump(gender_to_index, f) 
+
+    with open('Vocabularities/icd10_codes.json', 'w') as f:
+        json.dump(list(icd10_codes), f) 
+
+    with open('Vocabularities/comorbidities.json', 'w') as f:
+        json.dump(list(comorbidities), f) 
+
+    with open('Vocabularities/medications.json', 'w') as f:
+        json.dump(list(medications), f) 
+
+    with open('Vocabularities/laboratory_tests.json', 'w') as f:
+        json.dump(list(laboratory_tests), f) 
+
+    with open('Vocabularities/procedures.json', 'w') as f:
+        json.dump(list(procedures), f) 
+
+    return 
+        
 

@@ -1,1 +1,14 @@
 
+
+
+from Modules.Metrics import *
+from Modules.Model_modules import *
+import pandas as pd
+
+def get_results(n_neighbors=50):
+    for modeltype in ['ClinicalTAAT','TACT_without_pretraining','TACT']:
+        model = save_patient_representations(modeltype)
+        df= pd.read_pickle(f'Trained_models/patient_representations_{modeltype}.pkl')
+        plot_results(df,model,model_type, n_neighbors)
+
+get_results()

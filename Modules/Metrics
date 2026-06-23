@@ -1,1 +1,523 @@
+import torch
+import numpy as np
+from scipy.spatial.distance import cdist
+import umap
+import seaborn as sns
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.metrics import pairwise_distances
+import networkx as nx
+from Modules.Prepare_data import *
+from Modules.Model_modules import *
+
+import seaborn as sns
+from sklearn.metrics.pairwise import cosine_similarity
+
+def own_cosine_similarity(a, b, eps=1e-8):
+    a_norm = a / (a.norm(dim=-1, keepdim=True) + eps)
+    b_norm = b / (b.norm(dim=-1, keepdim=True) + eps)
+    sim_matrix = a_norm @ b_norm.T
+    return sim_matrix 
+
+def DOR_patient(orig_embeddings, aug_embeddings):
+    device=orig_embeddings.device
+
+    all_embeddings = torch.cat([orig_embeddings, aug_embeddings], dim=0)  # [N_orig+N_aug, d_embed]
+    cos_sim_within=torch.diagonal(own_cosine_similarity(orig_embeddings,aug_embeddings)) # [N_orig] get diagonal; pairwise cosine similarity 
+    cos_sim_across=own_cosine_similarity(all_embeddings,all_embeddings) # [N_orig+N_aug, N_orig+N_aug]
+    #filter through so that the similarity with itself nor augmented pair is included
+    N=len(orig_embeddings)
+
+    #mask diagonal and subdiagonal
+
+    mask = torch.zeros(2*N, 2*N, dtype=torch.bool).to(device)
+    mask.diagonal(offset=0).fill_(True)    
+    mask.diagonal(offset=len(orig_embeddings)).fill_(True)   
+    mask.diagonal(offset=-len(orig_embeddings)).fill_(True) 
+    cos_sim_across.masked_fill_(mask, float('nan'))
+
+    DOR_within_patient = torch.nanmean(cos_sim_within)
+    DOR_across_patient = torch.nanmean(cos_sim_across)
+
+    return DOR_within_patient, DOR_across_patient
+
+
+
+
+def ADOR_patient(orig_embeddings, aug_embeddings): # Accuracy of distinctiveness of representations; proportion of pairs that had higher or same cosine similarity within than to any other datapoint
+    device=orig_embeddings.device
+
+    all_embeddings = torch.cat([orig_embeddings, aug_embeddings], dim=0)  # [N_orig+N_aug, d_embed]
+
+    cos_sim_within=torch.diagonal(own_cosine_similarity(orig_embeddings,aug_embeddings)) # [N_orig] get diagonal; pairwise cosine similarity 
+    cos_sim_across=own_cosine_similarity(all_embeddings,all_embeddings) # [N_orig+N_aug, N_orig+N_aug]
+
+    mask = torch.zeros(len(all_embeddings), len(all_embeddings), dtype=torch.bool).to(device)
+    mask.diagonal(offset=0).fill_(True)    
+    mask.diagonal(offset=len(orig_embeddings)).fill_(True)   
+    mask.diagonal(offset=-len(orig_embeddings)).fill_(True) 
+    cos_sim_across.masked_fill_(mask, float('-inf'))
+
+    maxes = torch.max(cos_sim_across,dim=1).values#[N_aug+N_orig]
+    cos_w = torch.cat((cos_sim_within,cos_sim_within),dim=0) 
+
+
+    ADOR_unnorm = torch.sum(cos_w-0.001 > maxes)   
+    ADOR_patients=ADOR_unnorm/len(cos_w)
+    return ADOR_patients, cos_sim_across,cos_w
+
+
+
+
+def get_hierarchical_clusters(title_plot,code_names,embs,icd10):
+        
+    sim_matrix = cosine_similarity(embs)
+
+    fig, axes = plt.subplots(1, 2, figsize=(30, 10))
+    axs=axes.flatten()
+
+    sns.heatmap(sim_matrix, vmin=-1, vmax=1, cmap='bwr', cbar=False,annot=False,yticklabels=False,xticklabels=False,ax=axs[0])
+
+    axs[0].set_title(f'Hierarchical clusters of {title_plot}',fontsize=20)
+   
+
+    cmap='tab20'
+    k = 10
+    G = nx.Graph()
+    for i, code in enumerate(code_names):
+        G.add_node(i, label=code[-3:])
+
+    for i in range(sim_matrix.shape[0]):
+        sim_matrix[i, i] = -1
+        neighbors = np.argsort(sim_matrix[i])[-k:]
+        for j in neighbors:
+            if sim_matrix[i, j] > 0:
+                G.add_edge(i, j, weight=sim_matrix[i, j])
+
+    if icd10==True:
+        first_chars = [code[-3:][0] for code in code_names]
+        t='diagnosis'
+    else:
+        first_chars = [code[0] for code in code_names]
+        t='medications'
+
+    unique_chars = sorted(set(first_chars))
+    char_to_int = {c: i for i, c in enumerate(unique_chars)}
+    node_colors = [char_to_int[c] for c in first_chars]
+
+    labels = {}
+
+    for letter in unique_chars:
+        nodes = [i for i, c in enumerate(first_chars) if c == letter]
+        subgraph = G.subgraph(nodes)
+        largest_cc = max(nx.connected_components(subgraph), key=len)
+        rep = max(largest_cc, key=lambda n: G.degree(n))
+        labels[rep] = letter
+
+
+    pos = nx.spring_layout(G, seed=42)
+    nx.draw_networkx(G, pos,
+                 node_color=node_colors,
+                 cmap=plt.cm.get_cmap(cmap, len(unique_chars)),
+                 with_labels=True,
+                 labels=labels,
+                 node_size=300,
+                 font_size=20, alpha=0.7,ax=axs[1])
+
+    axs[1].set_title(f'Hierarchical clusters of {title_plot}',fontsize=20)
+
+    axs[0].spines['top'].set_visible(False)
+    axs[0].spines['right'].set_visible(False)
+    axs[1].spines['top'].set_visible(False)
+    axs[1].spines['right'].set_visible(False)
+
+    plt.savefig(f"Results/Hierarchical_stuff_{t}.svg")
+
+    plt.show()
+
+# These functions require extracted embedding and trained model
+def slicedict(d, s):
+    return {k:v for k,v in d.items() if k.startswith(s)}
+
+
+
+
+
+
+
+
+
+def vis_latentspace(df,name):
+    
+    reducer = umap.UMAP(n_components=2, random_state=42)
+
+    X_umap = reducer.fit_transform(np.vstack((df['representations'].values)))
+    df_umap = pd.DataFrame(X_umap,columns=['UMAP 1','UMAP 2'])
+    df_umap['Subject id']=(df['Subject id']).astype(str)
+
+
+    plt.figure(figsize=(15, 10))
+
+    sns.kdeplot(x='UMAP 1', y='UMAP 2', data=df_umap,fill=True,legend=False,color='teal')
+
+    plt.xlabel(f"Component 1",fontsize=15)
+    plt.ylabel(f"Component 2",fontsize=15)
+    plt.title(f'{reducer_name} projection of patient representations latent space \n {name}',fontsize=15)
+    plt.tick_params(axis='both', labelsize=15)
+
+    plt.xlim(-30,30)
+    plt.ylim(-30,30)
+    plt.tight_layout() 
+    plt.gca().spines['top'].set_visible(False)
+    plt.gca().spines['right'].set_visible(False)
+
+    plt.savefig(f"Results/Latentspace_rep_{name}.svg")
+    plt.show()
+    
+    return
+   
+
+
+
+def calculate_class_alignment_consistency(dist_matrix, all_embeddings, all_labels,n_neigh):
+    indices_0 = np.where(all_labels == 0)[0]
+
+    neighbors = min(len(indices_0),int(all_embeddings.shape[0] * n_neigh)) #m
+
+    index_sorted = np.argsort(dist_matrix, axis=1)
+    sorted_dist_matrix = np.take_along_axis(dist_matrix, index_sorted, axis=1)
+
+    # Compute average distance for all samples
+    distances = all_labels[index_sorted[:, :neighbors]]
+
+    # Compute consistency 
+    CAC = 1.0 - (distances[indices_0].sum(axis=1) / neighbors)
+
+    return CAC
+
+
+
+
+
+def get_summary_metrics(df,n_neighbors):
+  
+    df_classlevel=[]
+    cos_sim_within_type=[]
+    cos_sim_across_types=[]
+    ADORs_class=[]
+    CAAs=[]
+    len_groups=0
+
+    l2_distances = cdist(np.stack(df['Representations'].values), np.stack(df['Representations'].values), metric='euclidean')
+
+
+    N=df['Type'].nunique()
+    for g in df['Type'].unique():
+        #print("Group:",g)
+        group_df = df[df['Type']==g].copy()
+        other_df = df[df['Type']!=g].copy()
+        group_embeddings = np.stack(group_df['Representations'].values)
+        other_embeddings = np.stack(other_df['Representations'].values)
+
+        group_cos_sim_within=cosine_similarity(group_embeddings,group_embeddings) 
+        np.fill_diagonal(group_cos_sim_within, np.nan)
+        min_within = np.nanmin(group_cos_sim_within,axis=1)
+        mean_within=np.nanmean(group_cos_sim_within,axis=1) 
+
+        group_cos_sim_across = cosine_similarity(group_embeddings, other_embeddings)
+        max_across = np.max(group_cos_sim_across,axis=1)
+        mean_across=np.mean(group_cos_sim_across,axis=1)
+
+        cos_sim_within_type.extend(mean_within) # N_events_group (within)
+        cos_sim_across_types.extend(mean_across) # N_events_group (mean across per event)
+
+        ADOR_n = np.sum(min_within > max_across)
+        ADOR_class = ADOR_n/len(group_embeddings)
+        ADORs_class.append(ADOR_n)
+
+        #For CAA
+        l2_distances_within = cdist(group_embeddings, group_embeddings, metric='euclidean')
+        l2_distances_across = cdist(group_embeddings, other_embeddings, metric='euclidean')
+
+        np.fill_diagonal(l2_distances_within, np.nan)
+        max_within_d = np.nanmax(l2_distances_within,axis=1)
+        min_across_d = np.min(l2_distances_across,axis=1)
+
+        CAA_n = np.sum(max_within_d < min_across_d)
+        CAA = CAA_n/len(group_embeddings)
+        CAAs.append(CAA_n)
+
+
+        df_embeddings_sub = df.copy()
+        df_embeddings_sub['label']=np.where(df_embeddings_sub['Type'] == g, 0, 1)
+
+        cac_class=calculate_class_alignment_consistency(l2_distances.copy(),np.stack(df['Representations'].values), df_embeddings_sub['label'].values,n_neigh=n_neighbors)
+     
+        
+        df_classlevel.append({'Type':g,'DOR_within_class':np.nanmean(group_cos_sim_within),'DOR_across_class':np.mean(group_cos_sim_across.flatten()),'ADOR_class':ADOR_class,'CAA':CAA,f'CAC ({n_neighbors})':np.round(np.mean(cac_class),2)})
+        
+        len_groups+=len(group_embeddings)
+
+
+    df_classlevel=pd.DataFrame(df_classlevel)
+    ADOR_class = np.sum(ADORs_class)/len_groups
+    CAA = np.sum(CAAs)/len_groups
+    CAC=np.mean(df_classlevel[f'CAC ({n_neighbors})'].values)
+    DOR_within_class= np.mean(np.array(cos_sim_within_type))
+    DOR_across_class= np.mean(np.array(cos_sim_across_types))
+    
+    df=pd.DataFrame([{'DOR_within_class':DOR_within_class,'DOR_across_class':DOR_across_class,'ADOR_class':ADOR_class,'CAA':CAA,f'CAC ({n_neighbors})':CAC}])
+
+
+    return df, df_classlevel[['Type','DOR_within_class','DOR_across_class','ADOR_class']]
+
+
+
+
+
+def get_embeddings(model,model_type,device, event_name_vocab, event_category_vocab, medication, laboratories,procedure):
+
+    embedding_category_bmi = model.category_embedding(torch.tensor(event_category_vocab['BMI'], device=device)).detach().cpu()
+    embedding_category_laboratory = model.category_embedding(torch.tensor(event_category_vocab['Laboratory'], device=device)).unsqueeze(0).detach().cpu()
+    embedding_category_procedure = model.category_embedding(torch.tensor(event_category_vocab['Procedure'], device=device)).unsqueeze(0).detach().cpu()
+    embedding_category_icd10 = model.category_embedding(torch.tensor(event_category_vocab['Diagnosis'], device=device)).unsqueeze(0).detach().cpu()
+    embedding_category_medication = model.category_embedding(torch.tensor(event_category_vocab['Medication'], device=device)).unsqueeze(0).detach().cpu()
+ 
+    embedding_name_bmi = model.name_embedding(torch.tensor(event_name_vocab['measurement'], device=device)).detach().cpu()
+    embedding_name_laboratory = model.name_embedding(torch.tensor([event_name_vocab[i] for i in laboratories], device=device)).detach().cpu()
+    embedding_name_procedure = model.name_embedding(torch.tensor([event_name_vocab[i] for i in procedure], device=device)).detach().cpu()
+
+   
+
+    if model_type == 'TACT':
+    
+        icd10s = [k for k, v in sorted((slicedict(event_name_vocab, 'comorbidity_')).items(), key=lambda item: item[0])]
+        codes_icd10 = torch.tensor([code_to_ids(c) for c in icd10s], device=device)
+        embedding_name_icd10 = sum([model.icd10_embed[i](codes_icd10[..., i])*model.icd10_weights[i] for i in range(3)]).detach().cpu()
+
+        codes_medication = torch.tensor([process_code_letters(c) for c in medication], device=device)
+        embedding_name_medication = sum([model.medication_embed[i](codes_medication[..., i])*model.medication_weights[i] for i in range(5)]).detach().cpu()
+
+    else:
+        icd10s = [k for k, v in sorted((slicedict(event_name_vocab, 'comorbidity_')).items(), key=lambda item: item[0])]
+        embedding_name_icd10 = model.name_embedding(torch.tensor([event_name_vocab[i] for i in icd10s], device=device)).detach().cpu()
+        embedding_name_medication = model.name_embedding(torch.tensor([event_name_vocab[i] for i in medication], device=device)).detach().cpu()
+
+    embeddings = np.vstack([embedding_category_laboratory.expand(embedding_name_laboratory.shape) + embedding_name_laboratory, 
+                        embedding_category_procedure.expand(embedding_name_procedure.shape) + embedding_name_procedure, 
+                        embedding_category_medication.expand(embedding_name_medication.shape) + embedding_name_medication, 
+                        embedding_category_icd10.expand(embedding_name_icd10.shape) + embedding_name_icd10])
+    true_labels = ['Laboratory'] * len(embedding_name_laboratory) + ['Procedure'] * len(embedding_name_procedure) + ['Medication'] * len(embedding_name_medication) + ['Diagnosis'] * len(embedding_name_icd10)
+
+    label_map = {'Laboratory': 0, 'Procedure': 1, 'Medication': 2, 'Diagnosis': 3}
+    y_true = np.array([label_map[label] for label in true_labels])
+    df_embeddings = pd.DataFrame({'Representations':embeddings.tolist(),"Type_":y_true,"Type":true_labels})
+
+    categories=embedding_category_icd10, embedding_category_medication, embedding_category_laboratory, embedding_category_procedure, embedding_category_bmi 
+    return df_embeddings, embeddings, y_true, categories
+
+
+
+  
+
+
+
+def plot_results(df,model,model_type,n_neighbors):
+
+
+    with open('Vocabularities/event_category_vocab.json', 'r') as f: 
+        event_category_vocab=json.load(f) 
+
+    with open('Vocabularities/event_name_vocab.json', 'r') as f:
+        event_name_vocab=json.load(f) 
+
+    with open('Vocabularities/medications.json', 'r') as f:
+        medications=json.load(f) 
+
+    with open('Vocabularities/laboratory_tests.json', 'r') as f:
+        laboratories=json.load(f) 
+
+    with open('Vocabularities/procedures.json', 'r') as f:
+        procedures=json.load(f) 
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+    df_embeddings, embeddings, y_true, category_embeddings =get_embeddings(model,model_type,device, event_name_vocab, event_category_vocab, medications, laboratories,procedures)
+
+    
+    metrics,metrics_class = get_summary_metrics(df_embeddings, n_neighbors)
+    metrics_class.to_csv(f'Results/Event_class_metrics_{model_type}.csv')
+    metrics.to_csv(f'Results/Event_metrics_{model_type}.csv')
+
+
+    class_centers=[]
+    for c in df_embeddings['Type_'].unique():
+      df_sub = df_embeddings[df_embeddings['Type_']==c].copy()
+      c_mean = np.mean(np.vstack(df_sub['Representations'].values),axis=0)
+      class_centers.append({'Type':c,'Mean':c_mean})
+    
+    df_center=pd.DataFrame(class_centers)
+
+    # clustering
+    reducer = umap.UMAP(n_components=2,random_state=42)
+    reduced = reducer.fit_transform(embeddings)
+
+
+    df_umap_ = pd.DataFrame({'umap1':reduced[:, 0],'umap2':reduced[:, 1],"Type":y_true})
+
+    colors=['royalblue','lightblue','salmon','firebrick']
+    colors_2=['navy','cadetblue','darkred','black']
+
+    event_t= ['Laboratory','Procedure', 'Medication', 'Diagnosis']
+
+    fig, axes = plt.subplots(2, 2, figsize=(30, 20))
+    axs=axes.flatten()
+
+    for g in sorted(df_umap_['Type'].unique()):
+        df_umap=df_umap_[df_umap_['Type']==g].copy()
+        umap_center=[df_umap['umap1'].mean(),df_umap['umap2'].mean()]
+        axs[0].scatter(df_umap['umap1'], df_umap['umap2'], color=colors[g], alpha=0.7)
+        axs[0].scatter(umap_center[0], umap_center[1],color=colors_2[g], marker='x')
+
+
+
+    stacked_category_embeddings = np.vstack(category_embeddings)
+    category_similarities=cosine_similarity(stacked_category_embeddings)
+
+    sns.heatmap(category_similarities, vmin=-1, vmax=1, cmap='bwr', cbar=False,xticklabels=['Diagnosis', 'Medication', 'Laboratory','Procedures','BMI'], yticklabels=['Diagnosis', 'Medication', 'Laboratory','Procedures','BMI'], annot=True,annot_kws={"fontsize": 15},ax=axs[1])
+
+
+
+    reducer = umap.UMAP(n_components=2, random_state=42)
+
+    X_umap = reducer.fit_transform(np.vstack((df['representations'].values)))
+    df_umap = pd.DataFrame(X_umap,columns=['UMAP 1','UMAP 2'])
+    df_umap['Subject id']=(df['Subject id']).astype(str)
+
+
+    sns.kdeplot(x='UMAP 1', y='UMAP 2', data=df_umap,fill=True,legend=False,color='teal',ax=axs[2])
+
+    if model_type in ['TACT','TACT_without_pretraining']:
+
+        orig_z = np.stack(df[df['Type']=='Original']['representations'],axis=0)#.values
+        aug_z = np.stack(df[df['Type']=='Augmented']['representations'],axis=0)
+
+  
+
+        ADOR_patients,ador_across_, adors_within=ADOR_patient(torch.flatten(torch.tensor(orig_z,dtype=torch.float32),start_dim=1),torch.flatten(torch.tensor(aug_z,dtype=torch.float32),start_dim=1))
+        DOR_within_patient, DOR_across_patient = DOR_patient(torch.flatten(torch.tensor(orig_z,dtype=torch.float32),start_dim=1),torch.flatten(torch.tensor(aug_z,dtype=torch.float32),start_dim=1))
+
+        df_patient=pd.DataFrame([{'ADOR_patient':ADOR_patients, 'DOR_within_patient':DOR_within_patient, 'DOR_across_patient':DOR_across_patient}])
+
+        df_patient.to_csv(f'Results/Patient_metrics_{model_type}.csv')
+
+
+
+        i, j = np.tril_indices(ador_across_.shape[0], k=-1)
+        ador_across = ador_across_[i, j]
+
+        clean_ador_across = ador_across[np.isfinite(ador_across)]
+
+ 
+        counts_within, bins_within = np.histogram(adors_within, bins=30)
+        counts_within[counts_within < 5] = 0
+        counts_across, bins_across = np.histogram(clean_ador_across, bins=30)
+        counts_across[counts_across < 5] = 0
+
+        counts_within = counts_within / counts_within.sum()
+        counts_across = counts_across / counts_across.sum()
+
+
+        axs[3].bar(bins_within[:-1], counts_within, width=np.diff(bins_within), align='edge',color='darkred',alpha=0.6,label=f'Within (Median: {np.median(adors_within):.2f})')
+        axs[3].bar(bins_across[:-1], counts_across, width=np.diff(bins_across), align='edge',color='cadetblue',edgecolor='grey',alpha=0.6,label=f'Across (Median: {np.median(clean_ador_across):.2f})')
+
+    plt.suptitle(f'Results {model_type} ',fontsize=25)
+
+
+
+    axs[0].set_title(f'UMAP projection of event embeddings (name+category)',fontsize=20)
+    axs[1].set_title(f'Cosine similarities of category embeddings',fontsize=20)
+    axs[2].set_title(f'Latent space',fontsize=20)
+    axs[3].set_title(f'Cosine similarity distribution',fontsize=20)
+
+    axs[0].set_xlim(-30, 30)
+    axs[0].set_ylim(-30, 30)
+  
+    axs[2].set_xlim(-30, 30)
+    axs[2].set_ylim(-30, 30)
+    axs[3].set_xlim(-1, 1)
+    axs[3].set_ylim(0, 1)
+
+    axs[0].set_xlabel('Component 1',fontsize=20)
+    axs[0].set_ylabel('Component 2',fontsize=20)
+    axs[2].set_xlabel('Component 1',fontsize=20)
+    axs[2].set_ylabel('Component 2',fontsize=20)
+    axs[3].set_ylabel('Density',fontsize=20)
+    axs[3].set_xlabel('Cosine similarity',fontsize=20)
+
+
+    axs[0].tick_params(axis='x', labelsize=20)
+    axs[0].tick_params(axis='y', labelsize=20)
+    axs[1].tick_params(axis='x', labelsize=20)
+    axs[1].tick_params(axis='y', labelsize=20)
+    axs[2].tick_params(axis='x', labelsize=20)
+    axs[2].tick_params(axis='y', labelsize=20)
+    axs[3].tick_params(axis='x', labelsize=20)
+    axs[3].tick_params(axis='y', labelsize=20)
+    axs[0].yaxis.get_offset_text().set_fontsize(20)
+    axs[1].yaxis.get_offset_text().set_fontsize(20)
+    axs[2].yaxis.get_offset_text().set_fontsize(20)
+    axs[3].yaxis.get_offset_text().set_fontsize(20)
+    axs[0].spines['top'].set_visible(False)
+    axs[0].spines['right'].set_visible(False)
+    axs[1].spines['top'].set_visible(False)
+    axs[1].spines['right'].set_visible(False)
+    axs[2].spines['top'].set_visible(False)
+    axs[2].spines['right'].set_visible(False)
+    axs[3].spines['top'].set_visible(False)
+    axs[3].spines['right'].set_visible(False)
+
+
+    axs[3].legend(fontsize=20)
+    plt.tight_layout()
+    plt.savefig(f"Results/Results_{model_type}.svg")
+    plt.show()
+
+
+    if model_type=='TACT':
+        sorted_medications=sorted(medications)
+
+        icd10s = [k for k, v in sorted((slicedict(event_name_vocab, 'comorbidity_')).items(), key=lambda item: item[0])]
+        codes_icd10 = torch.tensor([code_to_ids(c) for c in icd10s], device=device)
+        embedding_name_icd10 = sum([model.icd10_embed[i](codes_icd10[..., i])*model.icd10_weights[i] for i in range(3)]).detach().cpu()
+
+        codes_medications = torch.tensor([process_code_letters(c) for c in sorted_medications], device=device)
+        embedding_name_medications = sum([model.medication_embed[i](codes_medications[..., i])*model.medication_weights[i] for i in range(5)]).detach().cpu()
+
+
+        get_hierarchical_clusters(f'diagnosis embeddings {model_type}',icd10s,embedding_name_icd10,icd10=True)
+        get_hierarchical_clusters(f'medication embeddings {model_type}',sorted_medications,embedding_name_medications,icd10=False)
+
+       
+
+def save_patient_representations(modeltype):
+
+    loader=get_loaders(modeltype=modeltype)
+
+    model=torch.load(f'Trained_models/bestmodel_{modeltype}.pth',weights_only=False,map_location=torch.device("cpu"))
+    model=torch.compile(model)
+
+    if modeltype=='TACT':
+        get_representations_TACT(model,loader)
+
+    elif modeltype=='TACT_without_pretraining':
+        get_representations_TACT_without_pretraining(model,loader)
+
+    elif modeltype=='ClinicalTAAT':
+        get_representations_ClinicalTAAT(model, loader)
+
+    return model
+        
+
 

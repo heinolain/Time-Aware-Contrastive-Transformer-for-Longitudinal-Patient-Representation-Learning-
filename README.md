@@ -32,6 +32,9 @@ Columns event_category, event_name, event_time, event_value, and ignore_valaug a
 1. Create environement with required libraries
 2. Run Run_workflow.py
 
+# Output files
+- 
+
 # Citation
 If you use this code, please cite:
 

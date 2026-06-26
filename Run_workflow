@@ -67,7 +67,7 @@ def run_preparation():
     #Create augmentated and masked datasets
 
     for dataset in ['val','test','train']:
-        df=pd.read_pickle(f'{dataset}_data_readytoaugment.pkl')
+        df=pd.read_pickle(f'Data/{dataset}_data_readytoaugment.pkl')
 
         df_aug= aug_data(df.copy(),p_event=0.3,p_windows=0.1,prop_time_noise=0.1,noise_weeks=12,event_category_vocab=event_category_vocab,event_name_vocab=event_name_vocab,comorbidities=comorbidities,medications=medications, laboratories=laboratories,icd10_codes=icd10_codes,procedures=procedures,seed=42)
         dict_aug=df_aug.set_index('id').to_dict(orient='index')

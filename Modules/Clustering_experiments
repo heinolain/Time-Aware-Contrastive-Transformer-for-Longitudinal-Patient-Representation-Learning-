@@ -88,10 +88,10 @@ def get_cosinesim(df):
 
 
 
-def first_cluster_inference(df,name,lim,save=False):
+def cluster_inference(df):
 
-    plot_supplementary_fig(df.rename(columns={'Time to death':'time_to_event'}).copy(),group_name=name,ref_col='cluster',time_unit='year',save=save)
-    info_similarity =get_cosinesim(df.copy(),name=name)
+    plot_supplementary_fig(df.rename(columns={'Time to death':'time_to_event'}).copy(),time_unit='year')
+    info_similarity =get_cosinesim(df.copy())
     print_medians(info_similarity,"Within cos sim")
     print_medians(info_similarity,"Across cos sim")
 

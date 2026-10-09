@@ -148,7 +148,8 @@ def cluster_inference(df):
 
             
         info.append({'cluster':c,'% women':f'{np.round(p_women,1)}% ({n_women} of {n_patients})','% dead':f'{np.round(p_women,1)}% ({n_dead} of {n_patients})','n patietns':n_patients,'n women':n_women,'prop women':p_women,'n dead':n_dead,'prop dead':p_dead,'median age':median_age,'n events':median_seqlen,'median time to death':median_timetodeath,'median time to last event':median_timetolastevent})
-    return pd.DataFrame(info)
+    pd.DataFrame(info).to_csv('Results/Clustering_results.csv',index=False)
+    return
 
 
 

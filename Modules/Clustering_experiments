@@ -15,7 +15,8 @@ colors = sns.color_palette("deep") + sns.color_palette("muted") + sns.color_pale
 
 
 
-def leiden(k,representations,seed=42):
+def leiden(k,df,seed=42):
+    representations=np.stack(df['representations'],axis=0)
     nn = NearestNeighbors(n_neighbors=k + 1, metric="cosine")
     distances, indices = nn.fit(representations).kneighbors(representations)
 
@@ -152,14 +153,13 @@ def cluster_inference(df):
 
 
     
-def cluster_data(representations,orig_data,cluster_params):
+def cluster_data(df,cluster_params):
   
-    pred_labels = leiden(**cluster_params,representations=representations)
+    pred_labels = leiden(**cluster_params,df=df)
 
-    cluster_df=orig_data.copy()
+    cluster_df=df.copy()
     cluster_df['cluster']=pred_labels
     cluster_df['cluster']+=1
-    cluster_df['representations'] = [row for row in representations]
 
     return cluster_df
 
@@ -188,7 +188,7 @@ def print_medians(data,c):
 
 
 
-def plot_supplementary_fig(data_,group_name,time_unit):
+def plot_supplementary_fig(data_,time_unit):
     df=data_.copy()
     c_palette=colors
 
@@ -201,9 +201,8 @@ def plot_supplementary_fig(data_,group_name,time_unit):
     non_neg_data=data_[data_[time_col]>0].copy()
     n_patietns=len(non_neg_data)
 
-    i=0
     # Plot survival functions for each group
-    for group in sorted(data_[ref_col].unique()):
+    for group in sorted(data_['cluster].unique()):
        
         group_data = non_neg_data[non_neg_data[ref_col] == group].copy()
         n_patietns=len(group_data)

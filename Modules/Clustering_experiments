@@ -1,0 +1,281 @@
+
+from lifelines import WeibullFitter
+from sklearn.metrics.pairwise import cosine_similarity
+import seaborn as sns
+import matplotlib.pyplot as plt
+import umap
+import pandas as pd
+import numpy as np
+from sklearn.neighbors import NearestNeighbors
+import igraph as ig
+import leidenalg
+
+colors = sns.color_palette("deep") + sns.color_palette("muted") + sns.color_palette("pastel") + sns.color_palette("bright") + sns.color_palette("dark") + sns.color_palette("muted")+sns.color_palette("Set3")+sns.color_palette("Set2")+sns.color_palette("Set3_r")+sns.color_palette("Set2_r") + sns.color_palette("Paired")
+
+
+
+
+def leiden(k,representations,seed=42):
+    nn = NearestNeighbors(n_neighbors=k + 1, metric="cosine")
+    distances, indices = nn.fit(representations).kneighbors(representations)
+
+    edges = []
+    weights = []
+
+    for i in range(len(representations)):
+        for d, j in zip(distances[i, 1:], indices[i, 1:]):
+            edges.append((i, j))
+            weights.append(1 - d)  # cosine similarity
+
+    graph = ig.Graph(n=len(representations), edges=edges)
+    graph.es["weight"] = weights
+
+    clusters = leidenalg.find_partition(
+    graph,
+    leidenalg.RBConfigurationVertexPartition,
+    weights="weight", seed=seed
+    )
+
+    pred_labels = np.array(clusters.membership)
+
+    return pred_labels
+
+
+def get_cosinesim(df):
+
+    info=[]
+  
+    
+    # Get average cosine similarity of whole cohort; random baseline
+    all_rep=np.vstack(df['representations'])
+
+    cos_sim_all=cosine_similarity(all_rep,all_rep)
+    np.fill_diagonal(cos_sim_all, np.nan) #Get rid of the diagonal values e.g. cos sim with sample itself
+    mean_cos_sim_all=np.nanmean(cos_sim_all) # get baseline cosine sim of the cohort
+
+    for i in sorted(df['cluster'].unique()):
+        df_in=df[df['cluster']==i].copy()
+        if len(df_in)==0:
+            print(f"No subjects in cluster {i}")
+            continue
+
+        elif len(df_in)==1:
+            continue
+
+        cluster_emb=np.vstack(df_in['representations'])
+        
+
+        group_cos_sim_within=cosine_similarity(cluster_emb,cluster_emb)
+        np.fill_diagonal(group_cos_sim_within, np.nan)
+        cos_sim_within=np.nanmean(group_cos_sim_within)
+
+        if len(df[df['cluster']!=i])>0:
+            out_cluster_emb=np.vstack(df[df['cluster']!=i]['representations'])
+            
+            group_cos_sim_across=cosine_similarity(cluster_emb,out_cluster_emb)
+            meancos_sim_across=group_cos_sim_across.mean()
+
+
+        else:
+            meancos_sim_across='no result'
+      
+
+        info.append({'Cluster':i,'baseline cos':mean_cos_sim_all,'Within cos sim':cos_sim_within,'Across cos sim':meancos_sim_across)
+
+    return pd.DataFrame(info)
+
+
+
+
+
+def first_cluster_inference(df,name,lim,save=False):
+
+    plot_supplementary_fig(df.rename(columns={'Time to death':'time_to_event'}).copy(),group_name=name,ref_col='cluster',time_unit='year',save=save)
+    info_similarity =get_cosinesim(df.copy(),name=name)
+    print_medians(info_similarity,"Within cos sim")
+    print_medians(info_similarity,"Across cos sim")
+
+
+    info=[]
+
+    for c in sorted(df['cluster'].unique()):
+        c_df=df[df['cluster']==c].copy()
+        w=c_df[c_df['Gender']=='Female'].copy()
+        d=c_df[c_df['Dead']==1].copy()
+        median_age=np.median(c_df['Age'])
+        median_seqlen=np.median(c_df['n_events'])
+        median_timetodeath=np.median(d['Time to death'])
+        median_timetolastevent=np.median(c_df['time_to_last_datapoint'])
+
+        p_dead=round(((len(d)/len(c_df))*100),2)
+        p_women = round(((len(w)/len(c_df))*100),2)
+        n_women=len(w)
+        n_dead=(len(d))
+        n_patients=len(c_df)
+
+        n_men=n_patients-n_women
+        n_alive=n_patients-n_dead
+
+
+        if ((n_dead<5) & (n_dead>0)):
+            n_dead='<5'
+            p_dead='-'
+            median_timetodeath='-'
+        if ((n_alive<5) & (n_alive>0)):
+            n_dead='-'
+            p_dead='-'
+            median_timetodeath='-'
+
+        if ((n_women<5)&(n_women>0)):
+            n_women='<5'
+            p_women='-'
+        
+        if ((n_men<5)&(n_men>0)):
+            n_women='-'
+            p_women='-'
+
+        if n_patients<5:
+            n_dead='-'
+            p_dead='-'
+            median_timetodeath='-'
+            n_women='-'
+            p_women='-'
+            n_patients='<5'
+            median_age='-'
+            median_seqlen='-'
+            median_timetolastevent='-'
+
+            
+        info.append({'cluster':c,'% women':f'{np.round(p_women,1)}% ({n_women} of {n_patients})','% dead':f'{np.round(p_women,1)}% ({n_dead} of {n_patients})','n patietns':n_patients,'n women':n_women,'prop women':p_women,'n dead':n_dead,'prop dead':p_dead,'median age':median_age,'n events':median_seqlen,'median time to death':median_timetodeath,'median time to last event':median_timetolastevent})
+    return pd.DataFrame(info)
+
+
+
+    
+def cluster_data(representations,orig_data,cluster_params):
+  
+    pred_labels = leiden(**cluster_params,representations=representations)
+
+    cluster_df=orig_data.copy()
+    cluster_df['cluster']=pred_labels
+    cluster_df['cluster']+=1
+    cluster_df['representations'] = [row for row in representations]
+
+    return cluster_df
+
+
+
+
+def print_medians(data,c):
+    "Print median of given column"
+    print("")
+    print(c)
+    
+    m=data[c].median()
+    data=data[c].sort_values()
+    Q1 = data.quantile(0.25)
+    Q3 = data.quantile(0.75)
+
+    IQR = Q3 - Q1
+
+    print("median:",m)
+  
+    print("Q1:",Q1)
+    print("Q3:",Q3)
+    print("IQR:",IQR)
+    print("")
+
+
+
+
+def plot_supplementary_fig(data_,group_name,time_unit):
+    df=data_.copy()
+    c_palette=colors
+
+    time_col='time_to_event'
+    fig, axs = plt.subplots(2, 1,figsize=(10, 15))
+
+    
+    # Initialize the WeibullFitter
+    wf = WeibullFitter()
+    non_neg_data=data_[data_[time_col]>0].copy()
+    n_patietns=len(non_neg_data)
+
+    i=0
+    # Plot survival functions for each group
+    for group in sorted(data_[ref_col].unique()):
+       
+        group_data = non_neg_data[non_neg_data[ref_col] == group].copy()
+        n_patietns=len(group_data)
+
+        if n_patietns<50:
+            continue
+        else:
+            sub_dead=group_data[group_data['Dead']==1].copy()
+            n_dead=len(sub_dead)
+            if n_dead <5:
+                continue
+
+        group_data = group_data.sort_values(time_col)
+        wf = WeibullFitter()
+    
+
+        wf.fit(group_data[time_col], event_observed=group_data['Dead'])
+        n=len(group_data)
+        c=c_palette[group-1]
+  
+
+        wf.plot_survival_function(label=f'{group_legend} ({n})',color=c,ax=axs[1])
+
+
+    axs[1].set_xlabel(f'Time from primary cancer diagnosis ({time_unit})')
+    axs[1].set_ylabel('Event-Free Survival Probability (%)')
+    axs[1].set_ylim(0,1)
+    axs[1].set_title(f'Estimate of survival times')
+    axs[1].legend(loc='upper center',ncols=5,title='Clusters (n patients)', bbox_to_anchor=(0.5, -0.1))
+    
+
+
+    np.random.seed(42)
+
+
+    umap_reducer = umap.UMAP(n_components=2, random_state=42)
+    X_umap = umap_reducer.fit_transform(np.vstack((df['representations'].values)))
+    df_umap = pd.DataFrame(X_umap,columns=['UMAP 1','UMAP 2'])
+    df_umap['cluster']=df['cluster']
+
+    
+    
+    for cluster_id in sorted(df_umap['cluster'].unique()):
+
+        cluster_df=df_umap[df_umap['cluster']==cluster_id].copy()
+
+
+        if len(cluster_df)<50:
+            continue
+
+            
+        sns.kdeplot(x='UMAP 1', y='UMAP 2', data=cluster_df,color=colors[cluster_id-1],ax=axs[0],fill=True,legend=False)#,label=f'Cluster {cluster_id} ({n_p_cluster})')
+        
+      
+            
+
+    axs[0].set_title(f"UMAP projection of patient representation clusters")
+    axs[0].set_xlabel("UMAP-1")
+    axs[0].set_ylabel("UMAP-2")
+    axs[0].set_ylim(-30,30)
+    axs[0].set_xlim(-30,30)
+
+    axs[0].spines['top'].set_visible(False)
+    axs[0].spines['right'].set_visible(False)
+    axs[1].spines['top'].set_visible(False)
+    axs[1].spines['right'].set_visible(False)
+    date_today=date.today()
+    plt.tight_layout()
+
+    plt.show()
+    return 
+    
+
+
+

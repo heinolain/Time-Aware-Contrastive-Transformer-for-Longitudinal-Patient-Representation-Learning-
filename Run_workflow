@@ -153,5 +153,5 @@ get_results()
 #5th check clusters
 df= pd.read_pickle(f'Trained_models/patient_representations_TACT.pkl')
 cluster_df=Clustering_experiments.cluster_data(df,cluster_params={'k':10,'seed':42})
-
+Clustering_experiments.cluster_inference(cluster_df)
 

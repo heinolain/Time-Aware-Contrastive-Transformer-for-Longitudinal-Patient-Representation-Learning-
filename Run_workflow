@@ -149,3 +149,8 @@ train_clinicalTAAT(num_epochs=300,seed=42)
 
 #4th get results
 get_results()
+
+#5th check clusters
+
+cluster_df=Clustering_experiments.
+

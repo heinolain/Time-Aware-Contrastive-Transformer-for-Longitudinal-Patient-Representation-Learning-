@@ -43,26 +43,35 @@ Columns event_category, event_name, event_time, event_value, and ignore_valaug a
 - Vocabularities/medications.json: list of medications
 - Vocabularities/laboratory_tests.json: list of laboratory tests
 - Vocabularities/procedures.json: list of procedures
+<br>
+<br>
 
 - Data/{dataset}_data_readytoaugment.pkl: dictionary for augmentation
 - Data/{dataset}_data_augmented.pkl: augmented dictionary for training TACT and TACT without hierarchy
 - Data/{dataset}_data_masked.pkl: masked dictionary for training clinicalTAAT
+<br>
+<br>
 
 - Trained_submodules/submodule_medication_pretrained.pth: pre-trained submodule for medications
 - Trained_submodules/submodule_diagnosis_pretrained.pth: pre-trained submodule for diagnoses
+<br>
+<br>
 
 - Trained_models/bestmodel_{modeltype}.pth: model from the best epoch
 - Trained_models/metrics_bestmodel_{modeltype}.csv: metrics of the best epoch
 - Trained_models/patient_representations_TACT_without_pretraining.pkl: patient representations of trained TACT without pretraining model
 - Trained_models/patient_representations_ClinicalTAAT.pkl: patient representations of trained ClinicalTAAT model
 - Trained_models/patient_representations_TACT.pkl: patient representations of trained TACT model
+<br>
+<br>
 
 - Results/Event_metrics_{model_type}.csv: event embedding metrics
 - Results/Event_class_metrics_{model_type}.csv: event embedding metrics for each category
 - Results/Patient_metrics_{model_type}.csv: patient level metrics
- Results/Hierarchical_analysis_{t}.svg"): Visualization of hierarchical clustering of diagnosis and medication name embeddings
+ Results/Hierarchical_analysis_{t}.svg"): visualization of hierarchical clustering of diagnosis and medication name embeddings
 - Results/Results_{model_type}.svg"): results of embedded category similarities, combined embedding umap and latent space and cosine similarities between the original-augmented pairs and non-pairs
 - Results/Clustering_results.csv: statistics of identified clusters
+- Results/Clustering_results.svg: visualization of clustering results
 
 
 

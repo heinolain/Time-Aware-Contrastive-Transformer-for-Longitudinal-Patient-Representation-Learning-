@@ -140,45 +140,6 @@ def slicedict(d, s):
     return {k:v for k,v in d.items() if k.startswith(s)}
 
 
-
-
-
-
-
-
-
-def vis_latentspace(df,name):
-    
-    reducer = umap.UMAP(n_components=2, random_state=42)
-
-    X_umap = reducer.fit_transform(np.vstack((df['representations'].values)))
-    df_umap = pd.DataFrame(X_umap,columns=['UMAP 1','UMAP 2'])
-    df_umap['Subject id']=(df['Subject id']).astype(str)
-
-
-    plt.figure(figsize=(15, 10))
-
-    sns.kdeplot(x='UMAP 1', y='UMAP 2', data=df_umap,fill=True,legend=False,color='teal')
-
-    plt.xlabel(f"Component 1",fontsize=15)
-    plt.ylabel(f"Component 2",fontsize=15)
-    plt.title(f'{reducer_name} projection of patient representations latent space \n {name}',fontsize=15)
-    plt.tick_params(axis='both', labelsize=15)
-
-    plt.xlim(-30,30)
-    plt.ylim(-30,30)
-    plt.tight_layout() 
-    plt.gca().spines['top'].set_visible(False)
-    plt.gca().spines['right'].set_visible(False)
-
-    plt.savefig(f"Results/Latentspace_rep_{name}.svg")
-    plt.show()
-    
-    return
-   
-
-
-
 def calculate_class_alignment_consistency(dist_matrix, all_embeddings, all_labels,n_neigh):
     indices_0 = np.where(all_labels == 0)[0]
 

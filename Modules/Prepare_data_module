@@ -89,7 +89,7 @@ def extract_icd10_from_event(event):
     return match.group(1) if match else None
 
 def prepare_global_reference(global_event_list):
-    """Builds global lookup for ICD10 codes and blood test groups."""
+    """Builds global lookup for ICD10 codes"""
     global_icd10_codes = set()
 
     for event in global_event_list:

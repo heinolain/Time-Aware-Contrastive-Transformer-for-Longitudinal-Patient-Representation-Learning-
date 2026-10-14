@@ -2,7 +2,7 @@
 Time-aware transformer model implementations for learning patient representations in fully self-supervised manner.
 
 # Prequisites 
-Python
+See environment_yml file
 
 # Expected dataset
 The algorithm expects a preprocessed dataset (data.csv), where numerical values are min-max scaled and split into train, val and test sets (train_data.csv, val_data.csv, and test_data.csv, respectively). 

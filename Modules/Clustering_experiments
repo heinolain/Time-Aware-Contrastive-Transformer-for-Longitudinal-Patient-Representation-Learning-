@@ -272,7 +272,7 @@ def plot_supplementary_fig(data_,time_unit):
     axs[1].spines['right'].set_visible(False)
     date_today=date.today()
     plt.tight_layout()
-
+    plt.savefig(f"Results/Clustering_results.svg")
     plt.show()
     return 
     

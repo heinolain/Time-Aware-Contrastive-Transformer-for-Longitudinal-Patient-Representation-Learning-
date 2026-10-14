@@ -18,7 +18,8 @@ import re
 from numpy.random import MT19937
 from numpy.random import RandomState, SeedSequence
 from Modules.Prepare_data import *
-from Modules.Model_modules import InfoNCE
+from Modules.Model_modules import InfoNCE, set_seed
+from pathlib import Path
 
         
 class ICD10EmbedderLayers(nn.Module):
@@ -101,16 +102,6 @@ class MedicationData(Dataset):
         def __getitem__(self, idx):
             return self.data[idx]
 
-def set_seed(seed):
-    print(f"Using random seed {seed}")
-    random.seed(seed)                     # Python random module
-    np.random.seed(seed)
-    rs = RandomState(MT19937(SeedSequence(seed))) # NumPy
-    torch.manual_seed(seed)               # PyTorch CPU
-    torch.cuda.manual_seed(seed)          # PyTorch GPU
-    torch.cuda.manual_seed_all(seed)      # All GPUs (if using multi-GPU)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
 
 def augment_events(patient_events, global_icd10_codes, change_ratio, global_medication_codes=None):
     augmented_events = []
@@ -184,7 +175,6 @@ def prepare_icd10_codes_layers(change_r,icd10_vocab, icd10_codes, n, N, M): # n 
     return data
 
 
-from pathlib import Path
 
 def pretrain_medications(change_r,seed, medications,icd10_codes,num_epochs,embed_dim=64):
     set_seed(seed)

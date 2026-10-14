@@ -33,7 +33,38 @@ Columns event_category, event_name, event_time, event_value, and ignore_valaug a
 2. Run Run_workflow.py
 
 # Output files
-- 
+- Vocabularities/event_category_vocab.json: vocabularity for event categories
+- Vocabularities/event_name_vocab.json: vocabularity for event names
+- Vocabularities/cancer_to_index.json: vocabularity for cancer diagnoses
+- Vocabularities/cancer_stratification_to_index.json: vocabularity for cancer stratifications
+- Vocabularities/gender_to_index.json: vocabularity for genders
+- Vocabularities/icd10_codes.json: triplet of ICD-10 (diagnoses)
+- Vocabularities/comorbidities.json: list of diagnoses
+- Vocabularities/medications.json: list of medications
+- Vocabularities/laboratory_tests.json: list of laboratory tests
+- Vocabularities/procedures.json: list of procedures
+
+- Data/{dataset}_data_readytoaugment.pkl: dictionary for augmentation
+- Data/{dataset}_data_augmented.pkl: augmented dictionary for training TACT and TACT without hierarchy
+- Data/{dataset}_data_masked.pkl: masked dictionary for training clinicalTAAT
+
+- Trained_submodules/submodule_medication_pretrained.pth: pre-trained submodule for medications
+- Trained_submodules/submodule_diagnosis_pretrained.pth: pre-trained submodule for diagnoses
+
+- Trained_models/bestmodel_{modeltype}.pth: model from the best epoch
+- Trained_models/metrics_bestmodel_{modeltype}.csv: metrics of the best epoch
+- Trained_models/patient_representations_TACT_without_pretraining.pkl: patient representations of trained TACT without pretraining model
+- Trained_models/patient_representations_ClinicalTAAT.pkl: patient representations of trained ClinicalTAAT model
+- Trained_models/patient_representations_TACT.pkl: patient representations of trained TACT model
+
+- Results/Event_metrics_{model_type}.csv: event embedding metrics
+- Results/Event_class_metrics_{model_type}.csv: event embedding metrics for each category
+- Results/Patient_metrics_{model_type}.csv: patient level metrics
+ Results/Hierarchical_analysis_{t}.svg"): Visualization of hierarchical clustering of diagnosis and medication name embeddings
+- Results/Results_{model_type}.svg"): results of embedded category similarities, combined embedding umap and latent space and cosine similarities between the original-augmented pairs and non-pairs
+- Results/Clustering_results.csv: statistics of identified clusters
+
+
 
 # Citation
 If you use this code, please cite:

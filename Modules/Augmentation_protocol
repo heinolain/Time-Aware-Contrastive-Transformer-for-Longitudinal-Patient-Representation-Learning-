@@ -241,14 +241,12 @@ def aug_data(data, p_event, p_windows, prop_time_noise,noise_weeks,event_categor
     o_obs_mask= np.stack(data['obs_mask'].to_numpy(),axis=0)
 
     event_categories= np.stack(data['event_category'].to_numpy(),axis=0)
-    event_values=np.stack(data['scaled_value'].to_numpy(),axis=0)
     event_names=np.stack(data['event_name'].to_numpy(),axis=0)
     event_times=np.stack(data['event_time'].to_numpy(),axis=0)
 
     o_event_times=np.stack(data['event_time'].to_numpy(),axis=0)
     o_event_names=np.stack(data['event_name'].to_numpy(),axis=0)
     o_event_categories=np.stack(data['event_category'].to_numpy(),axis=0)
-    o_event_values=np.stack(data['scaled_value'].to_numpy(),axis=0)
 
     value_mask=np.stack(data['ignore_valaug'].to_numpy(),axis=0) #Created during scaling; True for bmi and numerical laboratories
 

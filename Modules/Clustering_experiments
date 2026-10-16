@@ -101,11 +101,11 @@ def cluster_inference(df):
 
     for c in sorted(df['cluster'].unique()):
         c_df=df[df['cluster']==c].copy()
-        w=c_df[c_df['Gender']=='Female'].copy()
-        d=c_df[c_df['Dead']==1].copy()
-        median_age=np.median(c_df['Age'])
-        median_seqlen=np.median(c_df['n_events'])
-        median_timetodeath=np.median(d['Time to death'])
+        w=c_df[c_df['gender']=='Female'].copy()
+        d=c_df[c_df['dead']==1].copy()
+        median_age=np.median(c_df['age'])
+        median_n_events=np.median(c_df['n_events'])
+        median_timetodeath=np.median(d['time_to_event'])
 
         p_dead=round(((len(d)/len(c_df))*100),2)
         p_women = round(((len(w)/len(c_df))*100),2)
@@ -142,10 +142,10 @@ def cluster_inference(df):
             p_women='-'
             n_patients='<5'
             median_age='-'
-            median_seqlen='-'
+            median_n_events='-'
 
             
-        info.append({'cluster':c,'% women':f'{np.round(p_women,1)}% ({n_women} of {n_patients})','% dead':f'{np.round(p_women,1)}% ({n_dead} of {n_patients})','n patietns':n_patients,'n women':n_women,'prop women':p_women,'n dead':n_dead,'prop dead':p_dead,'median age':median_age,'n events':median_seqlen,'median time to death':median_timetodeath})
+        info.append({'cluster':c,'% women':f'{np.round(p_women,1)}% ({n_women} of {n_patients})','% dead':f'{np.round(p_women,1)}% ({n_dead} of {n_patients})','n patietns':n_patients,'n women':n_women,'prop women':p_women,'n dead':n_dead,'prop dead':p_dead,'median age':median_age,'n events':median_n_events,'median time to death':median_timetodeath})
     pd.DataFrame(info).to_csv('Results/Clustering_results.csv',index=False)
     return
 
@@ -208,7 +208,7 @@ def plot_supplementary_fig(data,time_unit):
         if n_patietns<50:
             continue
         else:
-            sub_dead=group_data[group_data['Dead']==1].copy()
+            sub_dead=group_data[group_data['dead']==1].copy()
             n_dead=len(sub_dead)
             if n_dead <5:
                 continue
@@ -217,7 +217,7 @@ def plot_supplementary_fig(data,time_unit):
         wf = WeibullFitter()
     
 
-        wf.fit(group_data[time_col], event_observed=group_data['Dead'])
+        wf.fit(group_data[time_col], event_observed=group_data['dead'])
         n=len(group_data)
         c=c_palette[group-1]
   
@@ -267,7 +267,6 @@ def plot_supplementary_fig(data,time_unit):
     axs[0].spines['right'].set_visible(False)
     axs[1].spines['top'].set_visible(False)
     axs[1].spines['right'].set_visible(False)
-    date_today=date.today()
     plt.tight_layout()
     plt.savefig(f"Results/Clustering_results.svg")
     plt.show()

@@ -96,7 +96,9 @@ def cluster_inference(df):
     print_medians(info_similarity,"Within cos sim")
     print_medians(info_similarity,"Across cos sim")
 
-    gender_to_index=pd.read_pickle('Vocabularities/gender_to_index.pkl')
+    with open('Vocabularities/gender_to_index.json', 'r') as f:
+        gender_to_index = json.load(f)
+
     reversed_vocab = {v: k for k ,v in gender_to_index.items()}
     df['gender']=df['gender'].map(reversed_vocab)
 

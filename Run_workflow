@@ -20,6 +20,7 @@ from Modules.Metrics import *
 def run_preparation():
 # Prepare vocabularities
     df=pd.read_csv('Data/data.csv') #Full dataset; need to include all possible event names
+    max_len=np.max(df['n_events'])
     prepare_vocabs(df)
 
     #Load created vocabularities
@@ -59,7 +60,7 @@ def run_preparation():
 
     for dataset in ['val','test','train']:
         df=pd.read_csv(f'Data/{dataset}_data.csv')
-        df_prepped=prep_for_training(df, gender_to_index=gender_to_index, cancer_stratification_to_index=cancer_stratification_to_index, cancer_to_index=cancer_to_index,max_len=1000)
+        df_prepped=prep_for_training(df, gender_to_index=gender_to_index, cancer_stratification_to_index=cancer_stratification_to_index, cancer_to_index=cancer_to_index,max_len=max_len)
         df_prepped.to_pickle(f"Data/{dataset}_data_readytoaugment.pkl")
 
 

@@ -237,7 +237,7 @@ def aug_data(data, p_event, p_windows, prop_time_noise,noise_weeks,event_categor
     data['time_0'] = data['time_0'].apply(pd.to_datetime)
   
 
-    max_len=data['len_event_sequence'].max()
+    max_len=data['n_events'].max()
     obs_mask= np.stack(data['obs_mask'].to_numpy(),axis=0)
     o_obs_mask= np.stack(data['obs_mask'].to_numpy(),axis=0)
 
@@ -269,7 +269,7 @@ def aug_data(data, p_event, p_windows, prop_time_noise,noise_weeks,event_categor
     augs=np.array(np.random.choice(aug_types, size=(n_patients,max_len))) #augmentation type; [N_patients, seq_len] ->  applied only to positions indicated by mask_events
     
  
-    len_sequences=data['len_event_sequence'].values
+    len_sequences=data['n_events'].values
     aug_times_del, aug_categories_del, aug_names_del, aug_values_del, aug_obs_mask_del = augment_deletion(len_sequences[mask_deletion].copy(), max_len,event_times[mask_deletion].copy(),event_categories[mask_deletion].copy(), event_names[mask_deletion].copy(), event_values[mask_deletion].copy(),obs_mask[mask_deletion].copy()) # deletion; feed only sequences that will get deletion 
     aug_categories_perm, aug_names_perm, aug_values_perm = augment_permutation(len_sequences[mask_permutation].copy(),event_categories[mask_permutation].copy(), event_names[mask_permutation].copy(), event_values[mask_permutation].copy()) # permutation; feed only sequences that will get permutaiton
 
@@ -508,7 +508,7 @@ def prepare_data_masked(df, event_name_vocab,event_category,all_laboratories,all
 
     for i in range(len(df)):
         row = df.iloc[i]
-        len_sequence = row.len_event_sequence
+        len_sequence = row.n_events
 
         obs_names = row.nonlayered_obs_names # string
         obs_categories = row.obs_categories # string

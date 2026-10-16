@@ -466,8 +466,8 @@ def save_patient_representations(modeltype):
 
     loader=get_loaders(modeltype=modeltype)
 
-    model=torch.load(f'Trained_models/bestmodel_{modeltype}.pth',weights_only=False,map_location=torch.device("cpu"))
-    model=torch.compile(model)
+    model=torch.load(f'Trained_models/bestmodel_{modeltype}.pth',weights_only=False).to(device)
+    model=torch.compile(model,backend=‘eager’)
 
     if modeltype=='TACT':
         get_representations_TACT(model,loader)

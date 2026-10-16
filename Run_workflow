@@ -126,7 +126,7 @@ def train_clinicalTAAT(num_epochs=300,seed=42):
     train_data, val_data, ncancers, nname,ncancer_stratifications, ncategories = prep_for_ClinicalTAAT()
 
     model=ClinicalTAAT_module.ClinicalTAAT(num_epochs=num_epochs,num_cancer=ncancers,num_name=nname,num_cancer_stratification=ncancer_stratifications,num_category=ncategories)
-    model.fit(dataset_train=train_data,dataset_val=val_data,seed=s)
+    model.fit(dataset_train=train_data,dataset_val=val_data,seed=seed)
 
 
 

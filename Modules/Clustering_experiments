@@ -81,7 +81,7 @@ def get_cosinesim(df):
             meancos_sim_across='no result'
       
 
-        info.append({'Cluster':i,'baseline cos':mean_cos_sim_all,'Within cos sim':cos_sim_within,'Across cos sim':meancos_sim_across)
+        info.append({'Cluster':i,'baseline cos':mean_cos_sim_all,'Within cos sim':cos_sim_within,'Across cos sim':meancos_sim_across})
 
     return pd.DataFrame(info)
 

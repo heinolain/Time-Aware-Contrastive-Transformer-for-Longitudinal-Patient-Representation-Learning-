@@ -106,7 +106,6 @@ def cluster_inference(df):
         median_age=np.median(c_df['Age'])
         median_seqlen=np.median(c_df['n_events'])
         median_timetodeath=np.median(d['Time to death'])
-        median_timetolastevent=np.median(c_df['time_to_last_datapoint'])
 
         p_dead=round(((len(d)/len(c_df))*100),2)
         p_women = round(((len(w)/len(c_df))*100),2)
@@ -144,10 +143,9 @@ def cluster_inference(df):
             n_patients='<5'
             median_age='-'
             median_seqlen='-'
-            median_timetolastevent='-'
 
             
-        info.append({'cluster':c,'% women':f'{np.round(p_women,1)}% ({n_women} of {n_patients})','% dead':f'{np.round(p_women,1)}% ({n_dead} of {n_patients})','n patietns':n_patients,'n women':n_women,'prop women':p_women,'n dead':n_dead,'prop dead':p_dead,'median age':median_age,'n events':median_seqlen,'median time to death':median_timetodeath,'median time to last event':median_timetolastevent})
+        info.append({'cluster':c,'% women':f'{np.round(p_women,1)}% ({n_women} of {n_patients})','% dead':f'{np.round(p_women,1)}% ({n_dead} of {n_patients})','n patietns':n_patients,'n women':n_women,'prop women':p_women,'n dead':n_dead,'prop dead':p_dead,'median age':median_age,'n events':median_seqlen,'median time to death':median_timetodeath})
     pd.DataFrame(info).to_csv('Results/Clustering_results.csv',index=False)
     return
 
@@ -189,8 +187,8 @@ def print_medians(data,c):
 
 
 
-def plot_supplementary_fig(data_,time_unit):
-    df=data_.copy()
+def plot_supplementary_fig(data,time_unit):
+    df=data.copy()
     c_palette=colors
 
     time_col='time_to_event'
@@ -199,13 +197,12 @@ def plot_supplementary_fig(data_,time_unit):
     
     # Initialize the WeibullFitter
     wf = WeibullFitter()
-    non_neg_data=data_[data_[time_col]>0].copy()
-    n_patietns=len(non_neg_data)
+    n_patietns=len(data)
 
     # Plot survival functions for each group
-    for group in sorted(data_['cluster'].unique()):
+    for group in sorted(data['cluster'].unique()):
        
-        group_data = non_neg_data[non_neg_data[ref_col] == group].copy()
+        group_data = data[data['cluster'] == group].copy()
         n_patietns=len(group_data)
 
         if n_patietns<50:

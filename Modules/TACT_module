@@ -68,7 +68,7 @@ class TACT(BaseEstimator):
 
         self.model = TACT_model(icd10_embed, medications_embed, self.num_cancer, self.num_cancer_stratification, self.num_category, self.num_name, self.embed_dim, self.prj_dim, self.num_heads, self.num_layers, self.dropout_pbb, self.phi).to(device)
     
-        self.model = torch.compile(self.model)
+        self.model = torch.compile(self.model,backend=‘eager’)
         self.criterion = InfoNCE(temperature=self.tau)
         self.optimizer = optim.Adam(self.model.parameters(), lr=self.learning_rate)
         self.scaler = GradScaler("cuda")

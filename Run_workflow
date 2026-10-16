@@ -20,7 +20,7 @@ from Modules.Metrics import *
 def run_preparation():
 # Prepare vocabularities
     df=pd.read_csv('Data/data.csv') #Full dataset; need to include all possible event names
-    max_len=np.max(df['n_events'])
+    max_len=df['n_events'].max()
     prepare_vocabs(df)
 
     #Load created vocabularities

@@ -53,7 +53,7 @@ class ClinicalTAAT(BaseEstimator):
     def prep_model(self):
 
         self.model = ClinicalTAAT_model(self.num_cancer, self.num_cancer_stratification, self.num_category, self.num_name, self.embed_dim, self.num_heads, self.num_layers, self.dropout_pbb, self.phi).to(device)
-        self.model = torch.compile(self.model)
+        self.model = torch.compile(self.model,backend=‘eager’)
 
         self.criterion_events = nn.CrossEntropyLoss(ignore_index=-100) #ignore padded and nonchanged
 

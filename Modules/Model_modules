@@ -802,7 +802,7 @@ def get_representations_ClinicalTAAT(model, loader):
     with torch.no_grad():
         for i in loader:
 
-            age = i['age']
+            age = i['age'].to(device)
             gender = i['gender'].to(device)
             cancer = i['cancer'].to(device)
             cancer_stratification = i['cancer_stratification'].to(device)

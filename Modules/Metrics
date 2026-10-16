@@ -236,7 +236,7 @@ def get_summary_metrics(df,n_neighbors):
 
 
 
-def get_embeddings(model,model_type,device, event_name_vocab, event_category_vocab, medication, laboratories,procedure):
+def get_embeddings(model,modeltype,device, event_name_vocab, event_category_vocab, medication, laboratories,procedure):
 
     embedding_category_bmi = model.category_embedding(torch.tensor(event_category_vocab['BMI'], device=device)).detach().cpu()
     embedding_category_laboratory = model.category_embedding(torch.tensor(event_category_vocab['Laboratory'], device=device)).unsqueeze(0).detach().cpu()
@@ -250,7 +250,7 @@ def get_embeddings(model,model_type,device, event_name_vocab, event_category_voc
 
    
 
-    if model_type == 'TACT':
+    if modeltype == 'TACT':
     
         icd10s = [k for k, v in sorted((slicedict(event_name_vocab, 'comorbidity_')).items(), key=lambda item: item[0])]
         codes_icd10 = torch.tensor([code_to_ids(c) for c in icd10s], device=device)
@@ -283,7 +283,7 @@ def get_embeddings(model,model_type,device, event_name_vocab, event_category_voc
 
 
 
-def plot_results(df,model,model_type,n_neighbors):
+def plot_results(df,model,modeltype,n_neighbors):
 
 
     with open('Vocabularities/event_category_vocab.json', 'r') as f: 
@@ -304,12 +304,12 @@ def plot_results(df,model,model_type,n_neighbors):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-    df_embeddings, embeddings, y_true, category_embeddings =get_embeddings(model,model_type,device, event_name_vocab, event_category_vocab, medications, laboratories,procedures)
+    df_embeddings, embeddings, y_true, category_embeddings =get_embeddings(model,modeltype,device, event_name_vocab, event_category_vocab, medications, laboratories,procedures)
 
     
     metrics,metrics_class = get_summary_metrics(df_embeddings, n_neighbors)
-    metrics_class.to_csv(f'Results/Event_class_metrics_{model_type}.csv')
-    metrics.to_csv(f'Results/Event_metrics_{model_type}.csv')
+    metrics_class.to_csv(f'Results/Event_class_metrics_{modeltype}.csv')
+    metrics.to_csv(f'Results/Event_metrics_{modeltype}.csv')
 
 
     class_centers=[]
@@ -359,7 +359,7 @@ def plot_results(df,model,model_type,n_neighbors):
 
     sns.kdeplot(x='UMAP 1', y='UMAP 2', data=df_umap,fill=True,legend=False,color='teal',ax=axs[2])
 
-    if model_type in ['TACT','TACT_without_pretraining']:
+    if modeltype in ['TACT','TACT_without_pretraining']:
 
         orig_z = np.stack(df[df['Type']=='Original']['representations'],axis=0)#.values
         aug_z = np.stack(df[df['Type']=='Augmented']['representations'],axis=0)
@@ -371,7 +371,7 @@ def plot_results(df,model,model_type,n_neighbors):
 
         df_patient=pd.DataFrame([{'ADOR_patient':ADOR_patients, 'DOR_within_patient':DOR_within_patient, 'DOR_across_patient':DOR_across_patient}])
 
-        df_patient.to_csv(f'Results/Patient_metrics_{model_type}.csv')
+        df_patient.to_csv(f'Results/Patient_metrics_{modeltype}.csv')
 
 
 
@@ -393,7 +393,7 @@ def plot_results(df,model,model_type,n_neighbors):
         axs[3].bar(bins_within[:-1], counts_within, width=np.diff(bins_within), align='edge',color='darkred',alpha=0.6,label=f'Within (Median: {np.median(adors_within):.2f})')
         axs[3].bar(bins_across[:-1], counts_across, width=np.diff(bins_across), align='edge',color='cadetblue',edgecolor='grey',alpha=0.6,label=f'Across (Median: {np.median(clean_ador_across):.2f})')
 
-    plt.suptitle(f'Results {model_type} ',fontsize=25)
+    plt.suptitle(f'Results {modeltype} ',fontsize=25)
 
 
 
@@ -442,11 +442,11 @@ def plot_results(df,model,model_type,n_neighbors):
 
     axs[3].legend(fontsize=20)
     plt.tight_layout()
-    plt.savefig(f"Results/Results_{model_type}.svg")
+    plt.savefig(f"Results/Results_{modeltype}.svg")
     plt.show()
 
 
-    if model_type=='TACT':
+    if modeltype=='TACT':
         sorted_medications=sorted(medications)
 
         icd10s = [k for k, v in sorted((slicedict(event_name_vocab, 'comorbidity_')).items(), key=lambda item: item[0])]
@@ -457,8 +457,8 @@ def plot_results(df,model,model_type,n_neighbors):
         embedding_name_medications = sum([model.medication_embed[i](codes_medications[..., i])*model.medication_weights[i] for i in range(5)]).detach().cpu()
 
 
-        get_hierarchical_clusters(f'diagnosis embeddings {model_type}',icd10s,embedding_name_icd10,icd10=True)
-        get_hierarchical_clusters(f'medication embeddings {model_type}',sorted_medications,embedding_name_medications,icd10=False)
+        get_hierarchical_clusters(f'diagnosis embeddings {modeltype}',icd10s,embedding_name_icd10,icd10=True)
+        get_hierarchical_clusters(f'medication embeddings {modeltype}',sorted_medications,embedding_name_medications,icd10=False)
 
        
 

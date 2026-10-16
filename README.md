@@ -13,6 +13,9 @@ Expected columns:
 - cancer_diagnosis (str)
 - cancer_stratification (str)
 - time_0 (timestamp)
+- dead (binary): indicates if patient died
+- time_to_event (float): indicates the time to event (death/censoring)
+- n_events (float): number of events for a patient
 - event_category (list): values are assumed to be from {'BMI', 'Diagnosis', 'Laboratory', 'Medication', 'Procedure'}
 - event_name (list of strs)
 - event_value (list of floats)

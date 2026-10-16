@@ -77,6 +77,9 @@ class PatientData_TACT(Dataset):
             age = torch.tensor(data['age_at_diagnosis'], dtype=torch.float32)
             gender = torch.tensor(data['gender'], dtype=torch.float32)
             cancer_stratification = torch.tensor(data['cancer_stratification'], dtype=torch.float32)
+            dead = torch.tensor(data['dead'], dtype=torch.float32)
+            time_to_event = torch.tensor(data['time_to_event'], dtype=torch.float32)
+            n_events = torch.tensor(data['n_events'], dtype=torch.float32)
 
             obs_time = torch.tensor(data['obs_time'], dtype=torch.float32)
             obs_categories = torch.tensor(data['obs_categories'], dtype=torch.float32)
@@ -108,6 +111,9 @@ class PatientData_TACT(Dataset):
                 "age": age, 
                 "gender": gender, 
                 "cancer_stratification": cancer_stratification, 
+                "dead": dead, 
+                "time_to_event": time_to_event, 
+                "n_events": n_events, 
                 "obs_time": obs_time, 
                 "obs_categories": obs_categories, 
                 "obs_names": obs_names, 
@@ -550,6 +556,9 @@ class PatientData_ClinicalTAAT(Dataset):
             age = torch.tensor(data['age_at_diagnosis'], dtype=torch.float32)
             gender = torch.tensor(data['gender'], dtype=torch.float32)
             cancer_stratification = torch.tensor(data['cancer_stratification'], dtype=torch.float32)
+            dead = torch.tensor(data['dead'], dtype=torch.float32)
+            time_to_event = torch.tensor(data['time_to_event'], dtype=torch.float32)
+            n_events = torch.tensor(data['n_events'], dtype=torch.float32)
 
             obs_time = torch.tensor(data['obs_time'], dtype=torch.float32)
             obs_categories = torch.tensor(data['obs_categories'], dtype=torch.float32)
@@ -566,6 +575,9 @@ class PatientData_ClinicalTAAT(Dataset):
                 "age": age, 
                 "gender": gender, 
                 "cancer_stratification": cancer_stratification, 
+                "dead": dead, 
+                "time_to_event": time_to_event, 
+                "n_events": n_events, 
                 "obs_time": obs_time, 
                 "obs_categories": obs_categories, 
                 "obs_names": obs_names,
@@ -688,7 +700,11 @@ def get_representations_TACT_without_pretraining(model,loader):
    
     representations_orig=[]
     representations_aug=[]
-
+    list_ages=[]
+    list_genders=[]
+    list_deads=[]
+    list_times_to_deaths=[]
+    list_n_events=[]
 
     model.eval()
 
@@ -699,6 +715,9 @@ def get_representations_TACT_without_pretraining(model,loader):
             age = i['age'].to(device)
             gender = i['gender'].to(device)
             cancer_stratification = i['cancer_stratification'].to(device)
+            dead = i['dead'].to(device)
+            time_to_death = i['time_to_death'].to(device)
+            n_events = i['n_events'].to(device)
 
             obs_time = i['obs_time'].to(device)
             obs_categories = i['obs_categories'].to(device)
@@ -721,12 +740,32 @@ def get_representations_TACT_without_pretraining(model,loader):
             representations_orig.extend(z_orig.detach().cpu().numpy())
             representations_aug.extend(z_aug.detach().cpu().numpy())
 
+            list_ages.extend(age.detach().cpu().numpy())
+            list_genders.extend(gender.detach().cpu().numpy())
+            list_deads.extend(dead.detach().cpu().numpy())
+            list_times_to_deaths.extend(time_to_death.detach().cpu().numpy())
+            list_n_events.extend(n_events.detach().cpu().numpy())
+
+
     df_orig=pd.DataFrame({'representations': representations_orig}).reset_index().rename(columns={'index':'Subject id'})
     df_aug=pd.DataFrame({'representations': representations_aug}).reset_index().rename(columns={'index':'Subject id'})
 
     df_orig['Type']='Original'
     df_aug['Type']='Augmented'
-    
+
+    df_orig['age']=list_ages
+    df_orig['gender']=list_genders
+    df_orig['dead']=list_deads
+    df_orig['time_to_event']=list_times_to_deaths
+    df_orig['n_events']=list_n_events
+
+    df_aug['age']=list_ages
+    df_aug['gender']=list_genders
+    df_aug['dead']=list_deads
+    df_aug['time_to_event']=list_times_to_deaths
+    df_aug['n_events']=list_n_events
+
+
     df = pd.concat([df_orig, df_aug], ignore_index=True)
     df['Subject id']+=1
 
@@ -745,6 +784,11 @@ def get_representations_TACT(model, loader):
    
     representations_orig=[]
     representations_aug=[]
+    list_ages=[]
+    list_genders=[]
+    list_deads=[]
+    list_times_to_deaths=[]
+    list_n_events=[]
 
     model.eval()
 
@@ -755,6 +799,9 @@ def get_representations_TACT(model, loader):
             age = i['age'].to(device)
             gender = i['gender'].to(device)
             cancer_stratification = i['cancer_stratification'].to(device)
+            dead = i['dead'].to(device)
+            time_to_death = i['time_to_death'].to(device)
+            n_events = i['n_events'].to(device)
 
             obs_time = i['obs_time'].to(device)
             obs_categories = i['obs_categories'].to(device)
@@ -779,12 +826,31 @@ def get_representations_TACT(model, loader):
 
             representations_orig.extend(z_orig.detach().cpu().numpy())
             representations_aug.extend(z_aug.detach().cpu().numpy())
+            list_ages.extend(age.detach().cpu().numpy())
+            list_genders.extend(gender.detach().cpu().numpy())
+            list_deads.extend(dead.detach().cpu().numpy())
+            list_times_to_deaths.extend(time_to_death.detach().cpu().numpy())
+            list_n_events.extend(n_events.detach().cpu().numpy())
 
     df_orig=pd.DataFrame({'representations': representations_orig}).reset_index().rename(columns={'index':'Subject id'})
     df_aug=pd.DataFrame({'representations': representations_aug}).reset_index().rename(columns={'index':'Subject id'})
 
     df_orig['Type']='Original'
     df_aug['Type']='Augmented'
+
+
+    df_orig['age']=list_ages
+    df_orig['gender']=list_genders
+    df_orig['dead']=list_deads
+    df_orig['time_to_event']=list_times_to_deaths
+    df_orig['n_events']=list_n_events
+
+    df_aug['age']=list_ages
+    df_aug['gender']=list_genders
+    df_aug['dead']=list_deads
+    df_aug['time_to_event']=list_times_to_deaths
+    df_aug['n_events']=list_n_events
+
     df = pd.concat([df_orig, df_aug], ignore_index=True)
     df['Subject id']+=1
 
@@ -797,6 +863,12 @@ def get_representations_TACT(model, loader):
 def get_representations_ClinicalTAAT(model, loader):
 
     representations=[]
+    list_ages=[]
+    list_genders=[]
+    list_deads=[]
+    list_times_to_deaths=[]
+    list_n_events=[]
+
     model.eval()
 
     with torch.no_grad():
@@ -806,6 +878,9 @@ def get_representations_ClinicalTAAT(model, loader):
             gender = i['gender'].to(device)
             cancer = i['cancer'].to(device)
             cancer_stratification = i['cancer_stratification'].to(device)
+            dead = i['dead'].to(device)
+            time_to_death = i['time_to_death'].to(device)
+            n_events = i['n_events'].to(device)
 
             obs_time = i['obs_time'].to(device)
             obs_categories = i['obs_categories'].to(device)
@@ -817,9 +892,22 @@ def get_representations_ClinicalTAAT(model, loader):
 
 
             representations.extend(representation.detach().cpu().numpy())
+            list_ages.extend(age.detach().cpu().numpy())
+            list_genders.extend(gender.detach().cpu().numpy())
+            list_deads.extend(dead.detach().cpu().numpy())
+            list_times_to_deaths.extend(time_to_death.detach().cpu().numpy())
+            list_n_events.extend(n_events.detach().cpu().numpy())
 
 
     df_rep=pd.DataFrame({'representations': representations}).reset_index().rename(columns={'index':'Subject id'})
+    
+
+    df_rep['age']=list_ages
+    df_rep['gender']=list_genders
+    df_rep['dead']=list_deads
+    df_rep['time_to_event']=list_times_to_deaths
+    df_rep['n_events']=list_n_events
+
     df_rep['Subject id']+=1
     df_rep.to_pickle('Trained_models/patient_representations_ClinicalTAAT.pkl')
     

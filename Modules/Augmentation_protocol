@@ -267,8 +267,8 @@ def aug_data(data, p_event, p_windows, prop_time_noise,noise_weeks,event_categor
     
  
     len_sequences=data['n_events'].values
-    aug_times_del, aug_categories_del, aug_names_del, aug_values_del, aug_obs_mask_del = augment_deletion(len_sequences[mask_deletion].copy(), max_len,event_times[mask_deletion].copy(),event_categories[mask_deletion].copy(), event_names[mask_deletion].copy(), event_values[mask_deletion].copy(),obs_mask[mask_deletion].copy()) # deletion; feed only sequences that will get deletion 
-    aug_categories_perm, aug_names_perm, aug_values_perm = augment_permutation(len_sequences[mask_permutation].copy(),event_categories[mask_permutation].copy(), event_names[mask_permutation].copy(), event_values[mask_permutation].copy()) # permutation; feed only sequences that will get permutaiton
+    aug_times_del, aug_categories_del, aug_names_del, aug_values_del, aug_obs_mask_del = augment_deletion(lengths=len_sequences[mask_deletion].copy(), max_len=max_len,event_time=event_times[mask_deletion].copy(),event_category=event_categories[mask_deletion].copy(), event_name=event_names[mask_deletion].copy(), event_value=event_values[mask_deletion].copy(),obs_mask=obs_mask[mask_deletion].copy()) # deletion; feed only sequences that will get deletion 
+    aug_categories_perm, aug_names_perm, aug_values_perm = augment_permutation(lengths=len_sequences[mask_permutation].copy(),event_category=event_categories[mask_permutation].copy(), event_name=event_names[mask_permutation].copy(), event_value=event_values[mask_permutation].copy()) # permutation; feed only sequences that will get permutaiton
 
 
 

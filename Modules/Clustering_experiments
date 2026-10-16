@@ -222,7 +222,7 @@ def plot_supplementary_fig(data,time_unit):
         c=c_palette[group-1]
   
 
-        wf.plot_survival_function(label=f'{group_legend} ({n})',color=c,ax=axs[1])
+        wf.plot_survival_function(label=f'Cluster ({n})',color=c,ax=axs[1])
 
 
     axs[1].set_xlabel(f'Time from primary cancer diagnosis ({time_unit})')

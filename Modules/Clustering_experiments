@@ -203,7 +203,7 @@ def plot_supplementary_fig(data_,time_unit):
     n_patietns=len(non_neg_data)
 
     # Plot survival functions for each group
-    for group in sorted(data_['cluster].unique()):
+    for group in sorted(data_['cluster'].unique()):
        
         group_data = non_neg_data[non_neg_data[ref_col] == group].copy()
         n_patietns=len(group_data)

@@ -191,7 +191,7 @@ def pretrain_medications(change_r,seed, medications,icd10_codes,num_epochs,embed
   
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = MedicationEmbedderLayers(embed_dim, prj_dim).to(device)
-    model = torch.compile(model)
+    model = torch.compile(model,backend=‘eager’)
     criterion = InfoNCE(temperature=0.5)
     optimizer = optim.Adam(model.parameters(), lr=1e-3)
 
@@ -270,7 +270,7 @@ def pretrain_icd10s(change_r,seed,icd10_codes,event_name_vocab,num_epochs,embed_
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = ICD10EmbedderLayers(embed_dim, prj_dim).to(device)
-    model = torch.compile(model)
+    model = torch.compile(model,backend=‘eager’)
     criterion = InfoNCE(temperature=0.5)
     optimizer = optim.Adam(model.parameters(), lr=1e-3)
 

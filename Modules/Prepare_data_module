@@ -14,7 +14,7 @@ def prep_for_training(df, gender_to_index,cancer_stratification_to_index,cancer_
 
     obs_mask = np.zeros((len(df), max_len), dtype=bool)
     for i in range(len(df)):
-        obs_mask[i, :df['len_event_sequence'].values[i]] = True
+        obs_mask[i, :df['n_events'].values[i]] = True
         
     df['obs_mask']=obs_mask.tolist()  
 
